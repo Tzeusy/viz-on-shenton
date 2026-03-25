@@ -1,0 +1,5 @@
+project: viz_on_shenton-rig
+change_root: openspec/changes
+owners:
+  - tze
+  - codex

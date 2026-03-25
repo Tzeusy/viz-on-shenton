@@ -1,0 +1,34 @@
+# Planner Input Spec
+
+### Requirement: Bounded planning context
+
+The system MUST assemble a bounded planner input from the canonical apartment document, current selection, viewport context, allowed assets, allowed materials, active constraints, and recent command history.
+
+Source: RFC 0002
+Scope: v1-mandatory
+
+#### Scenario: Build context for a furniture request
+- **WHEN** the user asks "put a sofa here" with a visible selection or viewport focus
+- **THEN** the planner input includes the apartment snapshot, the selected target context, relevant room metadata, and the allowed sofa assets
+
+### Requirement: No unbounded transcript dump
+
+The system MUST NOT pass the full conversation history or unrelated scene internals into planner input when a smaller context envelope is sufficient.
+
+Source: RFC 0002
+Scope: v1-mandatory
+
+#### Scenario: Keep the prompt focused
+- **WHEN** the user requests a small edit
+- **THEN** the planner input includes only the context needed to resolve that request and its nearby constraints
+
+### Requirement: Stable context references
+
+The system MUST use stable entity IDs, space IDs, and asset IDs in planner input so the assistant can refer back to the same apartment state across turns.
+
+Source: RFC 0001, RFC 0002
+Scope: v1-mandatory
+
+#### Scenario: Follow-up reference
+- **WHEN** the user says "make that sofa blue" after selecting a sofa
+- **THEN** the planner input identifies the selected entity by stable ID and includes the sofa's editable material slots

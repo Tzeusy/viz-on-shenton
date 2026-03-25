@@ -1,0 +1,18 @@
+node_modules/
+dist/
+logs/
+
+# Dolt database files (added by bd init)
+.dolt/
+*.db
+.worktrees/parallel-agents/rig-q7ei/
+.worktrees/parallel-agents/rig-j8ew/
+.worktrees/parallel-agents/rig-qbea/
+.worktrees/parallel-agents/rig-7lew/
+.worktrees/parallel-agents/rig-f0k4/
+.worktrees/parallel-agents/rig-h3o9/
+.worktrees/parallel-agents/rig-e514/
+.worktrees/parallel-agents/rig-zyeo/
+.worktrees/parallel-agents/rig-9yfh/
+.worktrees/parallel-agents/rig-hbve/
+.worktrees/parallel-agents/rig-9r0i/

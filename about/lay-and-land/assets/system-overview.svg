@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">System overview for LLM interior authoring</title>
+  <desc id="desc">A visual map showing source inputs feeding a canonical apartment document, a planner and validator producing commands, and a viewer runtime projecting the state back to the user.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#4a5a5f"/>
+    </marker>
+    <style>
+      .title { font: 700 28px Arial, sans-serif; fill: #1e2a2f; }
+      .label { font: 600 18px Arial, sans-serif; fill: #1e2a2f; }
+      .body { font: 15px Arial, sans-serif; fill: #24343a; }
+      .small { font: 13px Arial, sans-serif; fill: #4b5c63; }
+      .box { stroke: #33474e; stroke-width: 2; rx: 18; ry: 18; }
+      .arrow { stroke: #4a5a5f; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .dashed { stroke-dasharray: 8 8; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="760" fill="#f5f1e8"/>
+  <text x="60" y="60" class="title">LLM interior authoring needs a state kernel, not a render demo</text>
+
+  <rect x="60" y="110" width="230" height="170" class="box" fill="#e7d9c8"/>
+  <text x="85" y="145" class="label">Source inputs</text>
+  <text x="85" y="180" class="body">floorplan PDF / image</text>
+  <text x="85" y="208" class="body">manual shell corrections</text>
+  <text x="85" y="236" class="body">reference video / textures</text>
+  <text x="85" y="264" class="small">offline ingestion only</text>
+
+  <rect x="355" y="95" width="300" height="210" class="box" fill="#d6e3dc"/>
+  <text x="385" y="135" class="label">Canonical apartment document</text>
+  <text x="385" y="170" class="body">shell, spaces, surfaces</text>
+  <text x="385" y="198" class="body">entities, constraints, assets</text>
+  <text x="385" y="226" class="body">history, snapshots, provenance</text>
+  <text x="385" y="268" class="small">only source of truth</text>
+
+  <rect x="720" y="90" width="200" height="100" class="box" fill="#dce6f2"/>
+  <text x="745" y="130" class="label">Asset registry</text>
+  <text x="745" y="160" class="body">approved models</text>
+  <text x="745" y="185" class="body">materials + metadata</text>
+
+  <rect x="720" y="215" width="200" height="110" class="box" fill="#f1decf"/>
+  <text x="745" y="255" class="label">Constraint engine</text>
+  <text x="745" y="285" class="body">collision</text>
+  <text x="745" y="310" class="body">clearance / scope checks</text>
+
+  <rect x="970" y="115" width="170" height="175" class="box" fill="#ead7e6"/>
+  <text x="995" y="150" class="label">Planner</text>
+  <text x="995" y="180" class="body">user intent in</text>
+  <text x="995" y="208" class="body">structured plan out</text>
+  <text x="995" y="236" class="body">rationale + confidence</text>
+  <text x="995" y="275" class="small">never writes state directly</text>
+
+  <rect x="340" y="390" width="360" height="190" class="box" fill="#d8e5ea"/>
+  <text x="370" y="430" class="label">Viewer / editor runtime</text>
+  <text x="370" y="465" class="body">Three.js projection of document state</text>
+  <text x="370" y="493" class="body">selection, highlight, preview, navigation</text>
+  <text x="370" y="521" class="body">minimap + first-person exploration</text>
+  <text x="370" y="560" class="small">derived state only</text>
+
+  <rect x="790" y="425" width="300" height="130" class="box" fill="#efe7c7"/>
+  <text x="820" y="465" class="label">Command log / snapshots</text>
+  <text x="820" y="495" class="body">undo, redo, reload, audit</text>
+  <text x="820" y="523" class="body">applied result summaries</text>
+
+  <rect x="75" y="440" width="190" height="115" class="box" fill="#f5d8ce"/>
+  <text x="105" y="478" class="label">User</text>
+  <text x="105" y="508" class="body">chat + direct selection</text>
+  <text x="105" y="536" class="body">approve risky edits</text>
+
+  <line x1="290" y1="195" x2="355" y2="195" class="arrow"/>
+  <line x1="655" y1="145" x2="720" y2="145" class="arrow"/>
+  <line x1="655" y1="260" x2="720" y2="260" class="arrow"/>
+  <line x1="920" y1="160" x2="970" y2="160" class="arrow"/>
+  <line x1="920" y1="270" x2="970" y2="230" class="arrow"/>
+  <line x1="520" y1="305" x2="520" y2="390" class="arrow"/>
+  <line x1="970" y1="290" x2="700" y2="435" class="arrow"/>
+  <line x1="265" y1="500" x2="340" y2="500" class="arrow"/>
+  <line x1="700" y1="500" x2="790" y2="500" class="arrow"/>
+  <line x1="940" y1="425" x2="940" y2="325" class="arrow dashed"/>
+  <line x1="340" y1="555" x2="250" y2="555" class="arrow dashed"/>
+
+  <text x="935" y="350" class="small">validated commands only</text>
+  <text x="150" y="590" class="small">visible diff and updated scene come back here</text>
+</svg>

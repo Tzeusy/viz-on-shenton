@@ -1,0 +1,122 @@
+{
+  "schemaVersion": "0.1.0",
+  "apartmentId": "viz-on-shenton",
+  "metadata": {
+    "name": "Viz on Shenton",
+    "targetAreaM2": 69,
+    "sourceFloorplanImageUri": "/assets/floorplan_upscaled_6x.png"
+  },
+  "shell": {
+    "wallHeightM": 2.85,
+    "wallThicknessM": 0.16,
+    "floorThicknessM": 0.08,
+    "ceilingThicknessM": 0.12,
+    "footprintPx": [[136, 37], [682, 37], [682, 67], [706, 79], [706, 191], [619, 303], [304, 303], [304, 387], [260, 387], [260, 418], [112, 418], [112, 387], [13, 387], [13, 301], [136, 301]],
+    "openings": [
+      {
+        "id": "opening-entry",
+        "edgeIndex": 12,
+        "startRatio": 0.32,
+        "endRatio": 0.78,
+        "kind": "entry"
+      },
+      {
+        "id": "opening-balcony",
+        "edgeIndex": 4,
+        "startRatio": 0.18,
+        "endRatio": 0.52,
+        "kind": "balcony"
+      }
+    ]
+  },
+  "spaces": [
+    {
+      "id": "space-living-dining",
+      "name": "LivingDining",
+      "polygonPx": [[136, 37], [294, 37], [294, 301], [136, 301]]
+    },
+    {
+      "id": "space-kitchen",
+      "name": "Kitchen",
+      "polygonPx": [[136, 301], [304, 301], [304, 387], [260, 387], [260, 418], [112, 418], [112, 387], [13, 387], [13, 301]]
+    },
+    {
+      "id": "space-bath",
+      "name": "Bath",
+      "polygonPx": [[295, 55], [441, 55], [441, 182], [295, 182]]
+    },
+    {
+      "id": "space-bedroom",
+      "name": "Bedroom",
+      "polygonPx": [[442, 37], [682, 37], [682, 191], [442, 191]]
+    },
+    {
+      "id": "space-study",
+      "name": "Study",
+      "polygonPx": [[451, 191], [682, 191], [619, 303], [451, 303]]
+    },
+    {
+      "id": "space-balcony",
+      "name": "Balcony",
+      "polygonPx": [[682, 67], [706, 79], [706, 191], [682, 191]]
+    }
+  ],
+  "surfaces": [],
+  "entities": [],
+  "constraints": [
+    {
+      "id": "constraint-opening-entry-clearance",
+      "type": "opening_clearance",
+      "openingId": "opening-entry",
+      "clearanceM": 0.9
+    },
+    {
+      "id": "constraint-opening-balcony-clearance",
+      "type": "opening_clearance",
+      "openingId": "opening-balcony",
+      "clearanceM": 0.9
+    }
+  ],
+  "materialCatalog": {
+    "floor": {
+      "id": "material-floor-base",
+      "baseColorTextureUri": "/assets/materials/floor_from_video.jpg"
+    },
+    "wall": {
+      "id": "material-wall-base",
+      "baseColorTextureUri": "/assets/materials/wall_from_video.jpg"
+    },
+    "ceiling": {
+      "id": "material-ceiling-base",
+      "baseColorTextureUri": "/assets/materials/ceiling_from_video.jpg"
+    }
+  },
+  "assetCatalog": [
+    {
+      "id": "asset-sofa-2seat",
+      "kind": "furniture",
+      "name": "Two Seat Sofa",
+      "widthM": 1.8,
+      "depthM": 0.9,
+      "heightM": 0.86
+    },
+    {
+      "id": "asset-coffee-table-round",
+      "kind": "furniture",
+      "name": "Round Coffee Table",
+      "widthM": 0.8,
+      "depthM": 0.8,
+      "heightM": 0.42
+    }
+  ],
+  "waypoints": [
+    { "id": "waypoint-entry", "name": "Entry", "pointPx": [70, 345] },
+    { "id": "waypoint-kitchen", "name": "Kitchen", "pointPx": [210, 362] },
+    { "id": "waypoint-living", "name": "Living", "pointPx": [210, 155] },
+    { "id": "waypoint-bath", "name": "Bath", "pointPx": [355, 145] },
+    { "id": "waypoint-bedroom", "name": "Bedroom", "pointPx": [525, 132] },
+    { "id": "waypoint-study", "name": "Study", "pointPx": [532, 247] },
+    { "id": "waypoint-balcony", "name": "Balcony", "pointPx": [645, 116] }
+  ],
+  "history": []
+}

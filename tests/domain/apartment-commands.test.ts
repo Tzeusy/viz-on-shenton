@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import apartmentFixture from '../../public/data/apartment.json';
+import { validateApartmentDocument } from '../../src/domain/apartment-document';
+import {
+  applyApartmentCommand,
+  undoLastApartmentCommand,
+  type ApartmentCommand
+} from '../../src/domain/apartment-commands';
+
+function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>): ApartmentCommand {
+  return {
+    type: 'add_entity',
+    entity: {
+      id: 'entity-sofa-1',
+      kind: 'furniture',
+      assetId: 'asset-sofa-2seat',
+      anchorSpaceId: 'space-living-dining',
+      positionM: { x: 3.06, z: 0.59 },
+      rotationDeg: 0,
+      materialOverrides: [],
+      ...overrides
+    }
+  };
+}
+
+describe('applyApartmentCommand', () => {
+  it('adds an entity and records reversible history', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const updated = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(updated.entities).toHaveLength(1);
+    expect(updated.entities[0]).toMatchObject({
+      id: 'entity-sofa-1',
+      assetId: 'asset-sofa-2seat'
+    });
+    expect(updated.history).toBeDefined();
+    expect(updated.history).toHaveLength(1);
+    expect(updated.history?.[0].command.type).toBe('add_entity');
+  });
+
+  it('rejects placements outside the apartment shell', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    expect(() =>
+      applyApartmentCommand(
+        apartment,
+        makeAddSofaCommand({ positionM: { x: 10, z: 10 } })
+      )
+    ).toThrow('outside the apartment shell');
+  });
+
+  it('rejects placements that block an opening clearance zone', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    expect(() =>
+      applyApartmentCommand(
+        apartment,
+        makeAddSofaCommand({ positionM: { x: 7.07, z: -3.18 } })
+      )
+    ).toThrow('blocked opening clearance');
+  });
+
+  it('supports transform, material, remove, and undo', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+    const moved = applyApartmentCommand(withEntity, {
+      type: 'update_entity_transform',
+      entityId: 'entity-sofa-1',
+      patch: {
+        positionM: { x: 2.36, z: -0.03 },
+        rotationDeg: 90
+      }
+    });
+    const recolored = applyApartmentCommand(moved, {
+      type: 'update_entity_material',
+      entityId: 'entity-sofa-1',
+      materialOverrides: [{ slot: 'upholstery', colorHex: '#1d4ed8' }]
+    });
+    const removed = applyApartmentCommand(recolored, {
+      type: 'remove_entity',
+      entityId: 'entity-sofa-1'
+    });
+    const undone = undoLastApartmentCommand(removed);
+
+    expect(moved.entities[0]).toMatchObject({
+      rotationDeg: 90,
+      positionM: { x: 2.36, z: -0.03 }
+    });
+    expect(recolored.entities[0].materialOverrides).toEqual([
+      { slot: 'upholstery', colorHex: '#1d4ed8' }
+    ]);
+    expect(removed.entities).toHaveLength(0);
+    expect(undone.entities).toHaveLength(1);
+    expect(undone.entities[0].id).toBe('entity-sofa-1');
+  });
+});
