@@ -3,6 +3,7 @@ import type { ApartmentDocument } from './apartment-document';
 
 export type ApprovalTokenFailureReason = 'stale_revision' | 'token_expired' | 'token_consumed' | 'token_mismatch';
 export type ApprovalApplyFailureReason = ApprovalTokenFailureReason | 'token_required' | 'command_invalid';
+export type ReapprovalFailureReason = Extract<ApprovalTokenFailureReason, 'stale_revision' | 'token_consumed'>;
 
 export interface ApprovalTokenBinding {
   reviewId: string;
@@ -15,6 +16,11 @@ export interface ApprovalToken extends ApprovalTokenBinding {
   tokenId: string;
   issuedAtMs: number;
   expiresAtMs: number;
+}
+
+export interface ReapprovalRequirement {
+  failedReason: ReapprovalFailureReason;
+  failedToken: ApprovalToken;
 }
 
 export interface ApprovalTokenIssueInput extends ApprovalTokenBinding {
@@ -61,7 +67,10 @@ export type ValidateApprovalTokenResult =
   | {
       ok: false;
       reason: ApprovalTokenFailureReason;
+      message: string;
     };
+
+export type ApprovalTokenFailureResult = Extract<ValidateApprovalTokenResult, { ok: false }>;
 
 export interface ApplyApprovedCommandInput {
   document: ApartmentDocument;
@@ -71,6 +80,7 @@ export interface ApplyApprovedCommandInput {
   currentCommittedRevision: string;
   nowMs: number;
   consumptionStore: ApprovalTokenConsumptionStore;
+  reapprovalRequirement?: ReapprovalRequirement;
 }
 
 export type ApplyApprovedCommandResult =
@@ -81,7 +91,36 @@ export type ApplyApprovedCommandResult =
   | {
       ok: false;
       reason: ApprovalApplyFailureReason;
+      message: string;
     };
+
+export function createReapprovalRequirement(input: ReapprovalRequirement): ReapprovalRequirement {
+  return {
+    failedReason: input.failedReason,
+    failedToken: structuredClone(input.failedToken)
+  };
+}
+
+export function getApprovalFailureMessage(reason: ApprovalApplyFailureReason): string {
+  switch (reason) {
+    case 'token_required':
+      return 'Approval token is required. Re-preview the current plan and request approval before applying.';
+    case 'token_mismatch':
+      return 'Approval token does not match the current review artifact binding. Re-preview the current plan and request a new approval token.';
+    case 'stale_revision':
+      return 'Approval token is stale because committed revision changed. Re-preview to regenerate the review artifact and request a newly issued approval token.';
+    case 'token_expired':
+      return 'Approval token has expired. Re-preview the current plan and request a new approval token.';
+    case 'token_consumed':
+      return 'Approval token has already been consumed. Re-preview the current plan and request a newly issued approval token.';
+    case 'command_invalid':
+      return 'Approved command is no longer valid for the current apartment state. Re-preview and request approval again.';
+    default: {
+      const exhaustive: never = reason;
+      throw new Error(`Unknown approval failure reason: ${String(exhaustive)}`);
+    }
+  }
+}
 
 export function issueApprovalToken(input: ApprovalTokenIssueInput): ApprovalToken {
   if (!input.tokenId.trim()) {
@@ -114,15 +153,15 @@ export function issueApprovalToken(input: ApprovalTokenIssueInput): ApprovalToke
 
 export function checkApprovalToken(input: CheckApprovalTokenInput): ValidateApprovalTokenResult {
   if (!isStructurallyValidToken(input.token) || !matchesBinding(input.token, input.expectedBinding)) {
-    return { ok: false, reason: 'token_mismatch' };
+    return failureWithGuidance('token_mismatch');
   }
 
   if (input.currentCommittedRevision !== input.token.baseDocumentRevision) {
-    return { ok: false, reason: 'stale_revision' };
+    return failureWithGuidance('stale_revision');
   }
 
   if (input.nowMs >= input.token.expiresAtMs) {
-    return { ok: false, reason: 'token_expired' };
+    return failureWithGuidance('token_expired');
   }
 
   return { ok: true };
@@ -135,7 +174,7 @@ export function consumeAndValidateApprovalToken(input: ValidateApprovalTokenInpu
   }
 
   if (!input.consumptionStore.consume(input.token.tokenId)) {
-    return { ok: false, reason: 'token_consumed' };
+    return failureWithGuidance('token_consumed');
   }
 
   return { ok: true };
@@ -147,7 +186,16 @@ export function validateApprovalToken(input: ValidateApprovalTokenInput): Valida
 
 export function applyApprovedApartmentCommand(input: ApplyApprovedCommandInput): ApplyApprovedCommandResult {
   if (!input.token) {
-    return { ok: false, reason: 'token_required' };
+    return failureWithGuidance('token_required');
+  }
+
+  const reapprovalFailure = validateReapprovalRequirement(
+    input.reapprovalRequirement,
+    input.token,
+    input.expectedBinding
+  );
+  if (reapprovalFailure) {
+    return reapprovalFailure;
   }
 
   const validation = checkApprovalToken({
@@ -165,11 +213,11 @@ export function applyApprovedApartmentCommand(input: ApplyApprovedCommandInput):
   try {
     nextDocument = applyApartmentCommand(input.document, input.command);
   } catch {
-    return { ok: false, reason: 'command_invalid' };
+    return failureWithGuidance('command_invalid');
   }
 
   if (!input.consumptionStore.consume(input.token.tokenId)) {
-    return { ok: false, reason: 'token_consumed' };
+    return failureWithGuidance('token_consumed');
   }
 
   return {
@@ -194,4 +242,62 @@ function isStructurallyValidToken(token: ApprovalToken): boolean {
     Number.isFinite(token.issuedAtMs) &&
     Number.isFinite(token.expiresAtMs)
   );
+}
+
+function validateReapprovalRequirement(
+  requirement: ReapprovalRequirement | undefined,
+  token: ApprovalToken,
+  expectedBinding: ApprovalTokenBinding
+): ApprovalTokenFailureResult | null {
+  if (!requirement) {
+    return null;
+  }
+
+  if (expectedBinding.reviewId !== requirement.failedToken.reviewId || expectedBinding.planId !== requirement.failedToken.planId) {
+    return failureWithGuidance(
+      'token_mismatch',
+      'Re-approval must stay on the same review/plan lineage. Re-preview the current plan and request a new approval token.'
+    );
+  }
+
+  if (expectedBinding.planVersion <= requirement.failedToken.planVersion) {
+    return failureWithGuidance(
+      'token_mismatch',
+      'Re-approval requires a regenerated review artifact with a newer plan version. Re-preview to regenerate before applying.'
+    );
+  }
+
+  if (
+    requirement.failedReason === 'stale_revision' &&
+    expectedBinding.baseDocumentRevision === requirement.failedToken.baseDocumentRevision
+  ) {
+    return failureWithGuidance(
+      'stale_revision',
+      'Stale approval recovery requires re-previewing against the latest committed revision and issuing a newly approved token.'
+    );
+  }
+
+  if (token.tokenId === requirement.failedToken.tokenId) {
+    return failureWithGuidance(
+      'token_consumed',
+      'Re-approval requires a newly issued approval token. Reusing a prior token id is not allowed.'
+    );
+  }
+
+  return null;
+}
+
+function failureWithGuidance<R extends ApprovalApplyFailureReason>(
+  reason: R,
+  message: string = getApprovalFailureMessage(reason)
+): {
+  ok: false;
+  reason: R;
+  message: string;
+} {
+  return {
+    ok: false,
+    reason,
+    message
+  };
 }

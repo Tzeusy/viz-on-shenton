@@ -7,9 +7,11 @@ import {
   applyApprovedApartmentCommand,
   checkApprovalToken,
   consumeAndValidateApprovalToken,
+  createReapprovalRequirement,
   issueApprovalToken,
   validateApprovalToken
 } from '../../src/domain/approval-token-guards';
+import { stageReviewArtifact } from '../../src/domain/review-artifacts';
 
 const REVIEW_BINDING = {
   reviewId: 'review-17',
@@ -71,7 +73,10 @@ describe('approval token guards', () => {
       nowMs: 10_100
     });
 
-    expect(result).toEqual({ ok: false, reason: 'token_expired' });
+    expect(result).toMatchObject({ ok: false, reason: 'token_expired' });
+    if (!result.ok) {
+      expect(result.message).toContain('new approval token');
+    }
     expect(store.consume(token.tokenId)).toBe(true);
   });
 
@@ -100,7 +105,10 @@ describe('approval token guards', () => {
     });
 
     expect(first).toEqual({ ok: true });
-    expect(replay).toEqual({ ok: false, reason: 'token_consumed' });
+    expect(replay).toMatchObject({ ok: false, reason: 'token_consumed' });
+    if (!replay.ok) {
+      expect(replay.message).toContain('newly issued approval token');
+    }
     expect(
       validateApprovalToken({
         token,
@@ -109,7 +117,7 @@ describe('approval token guards', () => {
         nowMs: 10_700,
         consumptionStore: store
       })
-    ).toEqual({ ok: false, reason: 'token_consumed' });
+    ).toMatchObject({ ok: false, reason: 'token_consumed' });
   });
 
   it('rejects approval apply on committed revision drift with stale_revision reason', () => {
@@ -132,7 +140,10 @@ describe('approval token guards', () => {
       consumptionStore: store
     });
 
-    expect(result).toEqual({ ok: false, reason: 'stale_revision' });
+    expect(result).toMatchObject({ ok: false, reason: 'stale_revision' });
+    if (!result.ok) {
+      expect(result.message).toContain('Re-preview');
+    }
   });
 
   it('rejects token binding mismatches with token_mismatch reason', () => {
@@ -158,7 +169,10 @@ describe('approval token guards', () => {
       consumptionStore: store
     });
 
-    expect(result).toEqual({ ok: false, reason: 'token_mismatch' });
+    expect(result).toMatchObject({ ok: false, reason: 'token_mismatch' });
+    if (!result.ok) {
+      expect(result.message).toContain('current review artifact');
+    }
   });
 
   it('rejects approval apply without token with token_required reason and no command execution', () => {
@@ -175,7 +189,10 @@ describe('approval token guards', () => {
       consumptionStore: store
     });
 
-    expect(result).toEqual({ ok: false, reason: 'token_required' });
+    expect(result).toMatchObject({ ok: false, reason: 'token_required' });
+    if (!result.ok) {
+      expect(result.message).toContain('Approval token is required');
+    }
     expect(apartment).toEqual(originalApartment);
   });
 
@@ -221,7 +238,335 @@ describe('approval token guards', () => {
       consumptionStore: store
     });
 
-    expect(result).toEqual({ ok: false, reason: 'command_invalid' });
+    expect(result).toMatchObject({ ok: false, reason: 'command_invalid' });
+    if (!result.ok) {
+      expect(result.message).toContain('Re-preview');
+    }
     expect(store.consume(token.tokenId)).toBe(true);
+  });
+
+  it('scenario: duplicate apply attempts allow exactly one success and reject the other as token_consumed', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const store = new InMemoryApprovalTokenConsumptionStore();
+    const token = issueApprovalToken({
+      ...REVIEW_BINDING,
+      tokenId: 'token-race',
+      issuedAtMs: 10_000,
+      ttlMs: 60_000
+    });
+
+    const attempts = [
+      applyApprovedApartmentCommand({
+        document: apartment,
+        command: makeAddSofaCommand(),
+        token,
+        expectedBinding: REVIEW_BINDING,
+        currentCommittedRevision: 'rev-0001',
+        nowMs: 10_500,
+        consumptionStore: store
+      }),
+      applyApprovedApartmentCommand({
+        document: apartment,
+        command: makeAddSofaCommand(),
+        token,
+        expectedBinding: REVIEW_BINDING,
+        currentCommittedRevision: 'rev-0001',
+        nowMs: 10_500,
+        consumptionStore: store
+      })
+    ];
+
+    expect(attempts.filter((result) => result.ok)).toHaveLength(1);
+    expect(attempts.filter((result) => !result.ok)).toHaveLength(1);
+    const rejected = attempts.find((result) => !result.ok);
+    expect(rejected).toBeDefined();
+    if (rejected && !rejected.ok) {
+      expect(rejected.reason).toBe('token_consumed');
+      expect(rejected.message).toContain('newly issued approval token');
+    }
+  });
+
+  it('scenario: recover from stale approval requires regenerated artifact and newly issued token', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const store = new InMemoryApprovalTokenConsumptionStore();
+    const stagedV1 = stageReviewArtifact(
+      {
+        artifactId: 'artifact-stale-v1',
+        reviewId: REVIEW_BINDING.reviewId,
+        planId: REVIEW_BINDING.planId,
+        baseDocumentRevision: 'rev-0001',
+        createdAt: '2026-03-25T05:01:00.000Z'
+      },
+      []
+    ).artifact;
+    const tokenV1 = issueApprovalToken({
+      reviewId: stagedV1.reviewId,
+      planId: stagedV1.planId,
+      planVersion: stagedV1.planVersion,
+      baseDocumentRevision: stagedV1.baseDocumentRevision,
+      tokenId: 'token-stale-v1',
+      issuedAtMs: 10_000,
+      ttlMs: 60_000
+    });
+
+    const staleFailure = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand(),
+      token: tokenV1,
+      expectedBinding: {
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: stagedV1.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0002',
+      nowMs: 10_500,
+      consumptionStore: store
+    });
+    expect(staleFailure).toMatchObject({ ok: false, reason: 'stale_revision' });
+    expect(staleFailure.ok).toBe(false);
+    if (staleFailure.ok) {
+      throw new Error('Expected stale failure');
+    }
+    if (staleFailure.reason !== 'stale_revision') {
+      throw new Error(`Expected stale_revision, got ${staleFailure.reason}`);
+    }
+
+    const requirement = createReapprovalRequirement({
+      failedReason: staleFailure.reason,
+      failedToken: tokenV1
+    });
+
+    const withoutRegeneratedArtifact = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand(),
+      token: issueApprovalToken({
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: 'rev-0002',
+        tokenId: 'token-stale-no-artifact',
+        issuedAtMs: 10_700,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: 'rev-0002'
+      },
+      currentCommittedRevision: 'rev-0002',
+      nowMs: 10_800,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+    expect(withoutRegeneratedArtifact).toMatchObject({ ok: false, reason: 'token_mismatch' });
+    if (!withoutRegeneratedArtifact.ok) {
+      expect(withoutRegeneratedArtifact.message).toContain('regenerate');
+    }
+
+    const stagedV2 = stageReviewArtifact(
+      {
+        artifactId: 'artifact-stale-v2',
+        reviewId: REVIEW_BINDING.reviewId,
+        planId: REVIEW_BINDING.planId,
+        baseDocumentRevision: 'rev-0002',
+        createdAt: '2026-03-25T05:02:00.000Z'
+      },
+      [stagedV1]
+    ).artifact;
+
+    const reusedTokenIdAttempt = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand(),
+      token: issueApprovalToken({
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision,
+        tokenId: tokenV1.tokenId,
+        issuedAtMs: 10_900,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0002',
+      nowMs: 11_000,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+    expect(reusedTokenIdAttempt).toMatchObject({ ok: false, reason: 'token_consumed' });
+    if (!reusedTokenIdAttempt.ok) {
+      expect(reusedTokenIdAttempt.message).toContain('newly issued approval token');
+    }
+
+    const recovered = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand(),
+      token: issueApprovalToken({
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision,
+        tokenId: 'token-stale-v2',
+        issuedAtMs: 11_100,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0002',
+      nowMs: 11_200,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+
+    expect(recovered.ok).toBe(true);
+  });
+
+  it('scenario: recover from replay rejection requires regenerated artifact and newly issued token', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const store = new InMemoryApprovalTokenConsumptionStore();
+    const stagedV1 = stageReviewArtifact(
+      {
+        artifactId: 'artifact-replay-v1',
+        reviewId: REVIEW_BINDING.reviewId,
+        planId: REVIEW_BINDING.planId,
+        baseDocumentRevision: 'rev-0001',
+        createdAt: '2026-03-25T06:01:00.000Z'
+      },
+      []
+    ).artifact;
+    const tokenV1 = issueApprovalToken({
+      reviewId: stagedV1.reviewId,
+      planId: stagedV1.planId,
+      planVersion: stagedV1.planVersion,
+      baseDocumentRevision: stagedV1.baseDocumentRevision,
+      tokenId: 'token-replay-v1',
+      issuedAtMs: 20_000,
+      ttlMs: 60_000
+    });
+    store.consume(tokenV1.tokenId);
+
+    const replayFailure = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand({ id: 'entity-sofa-replay' }),
+      token: tokenV1,
+      expectedBinding: {
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: stagedV1.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0001',
+      nowMs: 20_500,
+      consumptionStore: store
+    });
+    expect(replayFailure).toMatchObject({ ok: false, reason: 'token_consumed' });
+    expect(replayFailure.ok).toBe(false);
+    if (replayFailure.ok) {
+      throw new Error('Expected replay failure');
+    }
+    if (replayFailure.reason !== 'token_consumed') {
+      throw new Error(`Expected token_consumed, got ${replayFailure.reason}`);
+    }
+
+    const requirement = createReapprovalRequirement({
+      failedReason: replayFailure.reason,
+      failedToken: tokenV1
+    });
+    const withoutRegeneratedArtifact = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand({ id: 'entity-sofa-replay' }),
+      token: issueApprovalToken({
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: stagedV1.baseDocumentRevision,
+        tokenId: 'token-replay-no-artifact',
+        issuedAtMs: 20_600,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV1.reviewId,
+        planId: stagedV1.planId,
+        planVersion: stagedV1.planVersion,
+        baseDocumentRevision: stagedV1.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0001',
+      nowMs: 20_700,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+    expect(withoutRegeneratedArtifact).toMatchObject({ ok: false, reason: 'token_mismatch' });
+
+    const stagedV2 = stageReviewArtifact(
+      {
+        artifactId: 'artifact-replay-v2',
+        reviewId: REVIEW_BINDING.reviewId,
+        planId: REVIEW_BINDING.planId,
+        baseDocumentRevision: 'rev-0001',
+        createdAt: '2026-03-25T06:02:00.000Z'
+      },
+      [stagedV1]
+    ).artifact;
+
+    const reusedTokenIdAttempt = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand({ id: 'entity-sofa-replay' }),
+      token: issueApprovalToken({
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision,
+        tokenId: tokenV1.tokenId,
+        issuedAtMs: 20_800,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0001',
+      nowMs: 20_900,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+    expect(reusedTokenIdAttempt).toMatchObject({ ok: false, reason: 'token_consumed' });
+
+    const recovered = applyApprovedApartmentCommand({
+      document: apartment,
+      command: makeAddSofaCommand({ id: 'entity-sofa-replay' }),
+      token: issueApprovalToken({
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision,
+        tokenId: 'token-replay-v2',
+        issuedAtMs: 21_000,
+        ttlMs: 60_000
+      }),
+      expectedBinding: {
+        reviewId: stagedV2.reviewId,
+        planId: stagedV2.planId,
+        planVersion: stagedV2.planVersion,
+        baseDocumentRevision: stagedV2.baseDocumentRevision
+      },
+      currentCommittedRevision: 'rev-0001',
+      nowMs: 21_100,
+      consumptionStore: store,
+      reapprovalRequirement: requirement
+    });
+
+    expect(recovered.ok).toBe(true);
   });
 });
