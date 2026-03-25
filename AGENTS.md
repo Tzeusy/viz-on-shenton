@@ -11,6 +11,7 @@
 - Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
 - Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
 - In Beads Dolt server mode, `.beads/metadata.json` `dolt_database` is the shared logical DB key; reusing a name across repos couples their issue state and prefix renames.
+- This rig's installed `bd` CLI has no `bd sync` subcommand; use `bd vc status` and `bd dolt {commit,pull,push}` (when a Dolt remote is configured) for issue-DB VC operations.
 - Local pillar skills under `.codex/skills/*/SKILL.md` must include YAML frontmatter (`---`, `name`, `description`) or the loader skips them.
 - Catalog lifecycle/replay/substitution authority is RFC `0011`; OpenSpec operationalization is `openspec/changes/rfc-library-lifecycle-alignment-wave-3/`.
 - In this worktree layout, `gh pr merge` may fail with `fatal: 'main' is already checked out` because the main checkout owns `main`; use GitHub API merge (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge`) from the worker when that happens.
