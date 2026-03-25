@@ -4,6 +4,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   LEGACY_SCHEMA_VERSION,
   resolveApartmentDocument,
+  resolveApartmentDocumentCompatibility,
   validateApartmentDocument
 } from '../../src/domain/apartment-document';
 
@@ -138,7 +139,17 @@ describe('validateApartmentDocument', () => {
     expect(migrated.snapshot).toEqual({
       snapshotId: 'legacy-apartment-snapshot-migrated',
       source: 'import',
-      capturedAtIso: '2026-01-01T00:00:00.000Z'
+      capturedAtIso: '2026-01-01T00:00:00.000Z',
+      migration: {
+        fromSchemaVersion: LEGACY_SCHEMA_VERSION,
+        toSchemaVersion: CURRENT_SCHEMA_VERSION,
+        migrationId: 'apartment-document/0.1.0-to-1.0.0',
+        revisionBoundary: {
+          fromSnapshotId: undefined,
+          toSnapshotId: 'legacy-apartment-snapshot-migrated'
+        },
+        migratedAtIso: '2026-01-01T00:00:00.000Z'
+      }
     });
     expect(migrated.history?.[0].provenance.actor).toBe('system');
     expect(migrated.history?.[0].outcome.status).toBe('accepted');
@@ -465,5 +476,73 @@ describe('validateApartmentDocument', () => {
     expect(resolution.document).toBeNull();
     expect(resolution.outcome.decision).toBe('reject-incompatible');
     expect(resolution.outcome.reason).toContain('Unsupported schemaVersion 2.0.0');
+  });
+
+  it('quarantines unsupported schema snapshots and preserves last-known-good state', () => {
+    const lastKnownGood = validateApartmentDocument(apartmentFixture);
+    const candidate = {
+      schemaVersion: '2.0.0',
+      apartmentId: 'future-doc'
+    };
+
+    const outcome = resolveApartmentDocumentCompatibility(candidate, {
+      lastKnownGood,
+      quarantinedAtIso: '2026-03-25T00:00:00.000Z'
+    });
+
+    expect(outcome.status).toBe('quarantined');
+    if (outcome.status !== 'quarantined') {
+      throw new Error('Expected quarantined outcome');
+    }
+
+    expect(outcome.reason).toBe('unsupported-schema-version');
+    expect(outcome.schemaVersion).toBe('2.0.0');
+    expect(outcome.lastKnownGood).toEqual(lastKnownGood);
+    expect(outcome.lastKnownGood).not.toBe(lastKnownGood);
+    expect(outcome.quarantinedAtIso).toBe('2026-03-25T00:00:00.000Z');
+  });
+
+  it('quarantines invariant-failing migration output without promoting partial state', () => {
+    const lastKnownGood = validateApartmentDocument(apartmentFixture);
+    const legacyMissingSpaces = {
+      schemaVersion: LEGACY_SCHEMA_VERSION,
+      apartmentId: 'legacy-missing-spaces',
+      metadata: {
+        name: 'Legacy Missing Spaces',
+        targetAreaM2: 20
+      },
+      shell: {
+        wallHeightM: 2.85,
+        wallThicknessM: 0.16,
+        floorThicknessM: 0.08,
+        ceilingThicknessM: 0.12,
+        footprintPx: [
+          [0, 0],
+          [5, 0],
+          [5, 5]
+        ],
+        openings: []
+      },
+      spaces: [],
+      surfaces: [],
+      entities: [],
+      constraints: []
+    };
+
+    const outcome = resolveApartmentDocumentCompatibility(legacyMissingSpaces, {
+      lastKnownGood,
+      quarantinedAtIso: '2026-03-25T01:00:00.000Z'
+    });
+
+    expect(outcome.status).toBe('quarantined');
+    if (outcome.status !== 'quarantined') {
+      throw new Error('Expected quarantined outcome');
+    }
+
+    expect(outcome.reason).toBe('invariant-validation-failed');
+    expect(outcome.message).toContain('spaces must contain at least one item');
+    expect(outcome.lastKnownGood).toEqual(lastKnownGood);
+    expect(outcome.lastKnownGood?.apartmentId).toBe('viz-on-shenton');
+    expect(outcome.quarantinedAtIso).toBe('2026-03-25T01:00:00.000Z');
   });
 });

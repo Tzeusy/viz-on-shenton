@@ -10,6 +10,7 @@
 - Beads issue prefix for this project is `viz` (`bd config get issue_prefix`).
 - Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
 - Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
+- `src/domain/apartment-document.ts` now exposes `resolveApartmentDocumentCompatibility` as the canonical load/migration decision surface (`accepted-as-is` | `migrated` | `quarantined`); quarantine outcomes preserve optional last-known-good state, and migrated legacy snapshots carry `snapshot.migration` provenance + revision-boundary metadata.
 - In Beads Dolt server mode, `.beads/metadata.json` `dolt_database` is the shared logical DB key; reusing a name across repos couples their issue state and prefix renames.
 - This rig's installed `bd` CLI has no `bd sync` subcommand; use `bd vc status` and `bd dolt {commit,pull,push}` (when a Dolt remote is configured) for issue-DB VC operations.
 - Local pillar skills under `.codex/skills/*/SKILL.md` must include YAML frontmatter (`---`, `name`, `description`) or the loader skips them.

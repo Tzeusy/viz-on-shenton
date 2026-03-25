@@ -118,6 +118,45 @@ export interface ApartmentSnapshotMetadata {
   source: SnapshotSource;
   capturedAtIso: string;
   parentSnapshotId?: string;
+  migration?: ApartmentMigrationProvenance;
+}
+
+export interface ApartmentMigrationProvenance {
+  fromSchemaVersion: string;
+  toSchemaVersion: string;
+  migrationId: string;
+  revisionBoundary: {
+    fromSnapshotId?: string;
+    toSnapshotId: string;
+  };
+  migratedAtIso: string;
+}
+
+export type ApartmentCompatibilityDecision = 'accepted-as-is' | 'migrated' | 'quarantined';
+export type ApartmentQuarantineReason = 'unsupported-schema-version' | 'invalid-document' | 'invariant-validation-failed';
+
+export interface ApartmentCompatibilityAccepted {
+  status: 'accepted';
+  decision: Exclude<ApartmentCompatibilityDecision, 'quarantined'>;
+  document: ApartmentDocument;
+}
+
+export interface ApartmentCompatibilityQuarantined {
+  status: 'quarantined';
+  decision: 'quarantined';
+  reason: ApartmentQuarantineReason;
+  message: string;
+  schemaVersion?: string;
+  quarantinedAtIso: string;
+  lastKnownGood?: ApartmentDocument;
+  cause?: unknown;
+}
+
+export type ApartmentCompatibilityResult = ApartmentCompatibilityAccepted | ApartmentCompatibilityQuarantined;
+
+export interface ResolveApartmentDocumentCompatibilityOptions {
+  lastKnownGood?: ApartmentDocument;
+  quarantinedAtIso?: string;
 }
 
 export interface ApartmentDocument {
@@ -167,16 +206,76 @@ export interface ApartmentDocumentResolution {
 }
 
 const MIGRATION_TIMESTAMP_ISO = '2026-01-01T00:00:00.000Z';
-const LEGACY_TO_CURRENT_MIGRATION_ID = `schema-${LEGACY_SCHEMA_VERSION}-to-${CURRENT_SCHEMA_VERSION}`;
+const LEGACY_TO_CURRENT_MIGRATION_ID = 'apartment-document/0.1.0-to-1.0.0';
 const SNAPSHOT_SOURCE_VALUES = new Set<SnapshotSource>(['seed', 'manual', 'autosave', 'import']);
 const SURFACE_KIND_VALUES = new Set<SurfaceKind>(['floor', 'wall', 'ceiling', 'countertop', 'built_in']);
 
 export function validateApartmentDocument(document: unknown): ApartmentDocument {
-  const resolution = resolveApartmentDocument(document);
-  if (!resolution.document) {
-    throw new Error(resolution.outcome.reason ?? 'Apartment document is incompatible');
+  const result = resolveApartmentDocumentCompatibility(document);
+  if (result.status === 'quarantined') {
+    throw new Error(result.message, { cause: result.cause });
   }
-  return resolution.document;
+  return result.document;
+}
+
+export function resolveApartmentDocumentCompatibility(
+  document: unknown,
+  options?: ResolveApartmentDocumentCompatibilityOptions
+): ApartmentCompatibilityResult {
+  const quarantinedAtIso = options?.quarantinedAtIso ?? new Date().toISOString();
+  const preserveLastKnownGood = (): ApartmentDocument | undefined =>
+    options?.lastKnownGood ? structuredClone(options.lastKnownGood) : undefined;
+
+  if (!document || typeof document !== 'object') {
+    return {
+      status: 'quarantined',
+      decision: 'quarantined',
+      reason: 'invalid-document',
+      message: 'Apartment document must be an object',
+      quarantinedAtIso,
+      lastKnownGood: preserveLastKnownGood()
+    };
+  }
+
+  try {
+    const resolved = resolveApartmentDocument(document);
+    if (resolved.document) {
+      return {
+        status: 'accepted',
+        decision: resolved.outcome.decision === 'accept-as-is' ? 'accepted-as-is' : 'migrated',
+        document: resolved.document
+      };
+    }
+
+    const sourceSchemaVersion = resolved.outcome.sourceSchemaVersion;
+    const reason: ApartmentQuarantineReason =
+      sourceSchemaVersion === 'unknown'
+        ? 'invalid-document'
+        : sourceSchemaVersion !== CURRENT_SCHEMA_VERSION && sourceSchemaVersion !== LEGACY_SCHEMA_VERSION
+          ? 'unsupported-schema-version'
+          : 'invariant-validation-failed';
+
+    return {
+      status: 'quarantined',
+      decision: 'quarantined',
+      reason,
+      message: resolved.outcome.reason ?? 'Apartment document failed invariants',
+      schemaVersion: sourceSchemaVersion === 'unknown' ? undefined : sourceSchemaVersion,
+      quarantinedAtIso,
+      lastKnownGood: preserveLastKnownGood()
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      status: 'quarantined',
+      decision: 'quarantined',
+      reason: 'invariant-validation-failed',
+      message,
+      quarantinedAtIso,
+      lastKnownGood: preserveLastKnownGood(),
+      cause: error
+    };
+  }
 }
 
 export function resolveApartmentDocument(document: unknown): ApartmentDocumentResolution {
@@ -286,11 +385,23 @@ function migrateLegacyToCurrentDocument(legacy: {
   }>;
 }): ApartmentDocument {
   const inferredFinishSlotsByAssetId = collectLegacyAssetFinishSlots(legacy.entities, legacy.history);
+  const legacySnapshotId = (legacy as { snapshot?: { snapshotId?: unknown } }).snapshot?.snapshotId;
+  const snapshot = defaultSnapshotMetadata(legacy.apartmentId ?? 'unknown-apartment');
+  snapshot.migration = {
+    fromSchemaVersion: LEGACY_SCHEMA_VERSION,
+    toSchemaVersion: CURRENT_SCHEMA_VERSION,
+    migrationId: LEGACY_TO_CURRENT_MIGRATION_ID,
+    revisionBoundary: {
+      fromSnapshotId: typeof legacySnapshotId === 'string' ? legacySnapshotId : undefined,
+      toSnapshotId: snapshot.snapshotId
+    },
+    migratedAtIso: MIGRATION_TIMESTAMP_ISO
+  };
 
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     apartmentId: legacy.apartmentId ?? 'unknown-apartment',
-    snapshot: defaultSnapshotMetadata(legacy.apartmentId ?? 'unknown-apartment'),
+    snapshot,
     metadata: legacy.metadata ?? { name: 'Unnamed Apartment', targetAreaM2: 0 },
     shell: legacy.shell ?? {
       wallHeightM: 0,
@@ -375,6 +486,9 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   assertIsoTimestamp(candidate.snapshot.capturedAtIso, 'snapshot.capturedAtIso');
   if (candidate.snapshot.parentSnapshotId && candidate.snapshot.parentSnapshotId === candidate.snapshot.snapshotId) {
     throw new Error('snapshot.parentSnapshotId must differ from snapshot.snapshotId');
+  }
+  if (candidate.snapshot.migration) {
+    assertMigrationProvenance(candidate.snapshot.migration);
   }
 
   if (!candidate.metadata?.name) throw new Error('metadata.name is required');
@@ -569,6 +683,24 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
         throw new Error(`history[${index}] outcome.status is required`);
       }
     }
+  }
+}
+
+function assertMigrationProvenance(migration: ApartmentMigrationProvenance): void {
+  if (!migration.fromSchemaVersion) {
+    throw new Error('snapshot.migration.fromSchemaVersion is required');
+  }
+  if (!migration.toSchemaVersion) {
+    throw new Error('snapshot.migration.toSchemaVersion is required');
+  }
+  if (!migration.migrationId) {
+    throw new Error('snapshot.migration.migrationId is required');
+  }
+  if (!migration.revisionBoundary?.toSnapshotId) {
+    throw new Error('snapshot.migration.revisionBoundary.toSnapshotId is required');
+  }
+  if (!migration.migratedAtIso) {
+    throw new Error('snapshot.migration.migratedAtIso is required');
   }
 }
 
