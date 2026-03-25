@@ -174,7 +174,7 @@ const PLANNER_CONTEXT_MANDATORY_ANCHORS_LOCKED_V1 = Object.freeze([
   'snapshotRevisionRef',
   'selectedTargetIds',
   'activeConstraints'
-]) as const;
+]);
 
 export const PLANNER_CONTEXT_BUDGET_POLICY_GOVERNANCE_RELEASES = Object.freeze([
   Object.freeze({

@@ -103,7 +103,7 @@ export function createViewerApp(
       recoverStaleTarget({
         message: `Selected surface ${selectedSurfaceId} is no longer available. Re-select a surface before staging another preview.`,
         staleSurfaceId: selectedSurfaceId,
-        reason: 'surface_target_missing'
+        reason: 'surface_identity_mismatch'
       });
     }
     disconnectScene(currentScene);
@@ -130,21 +130,19 @@ export function createViewerApp(
       ? currentDocument.surfaces.find((surface) => surface.id === selectionContext.selectedSurfaceId) ?? null
       : null;
     const previewLabel = reviewState.previewCommand ? describeCommand(reviewState.previewCommand, currentDocument) : null;
-    const selectedTargetName = selectedEntity
-      ? describeEntityTitle(currentDocument, selectedEntity)
-      : selectedSurface
-        ? `Surface ${formatSurfaceKind(selectedSurface.kind)}`
-        : 'Nothing selected';
-    const selectedTargetDetail = selectedEntity
-      ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
-      : selectedSurface
-        ? `${selectedSurface.id}${selectedSurface.anchorSpaceId ? ` in ${selectedSurface.anchorSpaceId}` : ''}`
-        : 'Click a furniture proxy or editable surface in the viewport to target future edits.';
 
     const hudState: HudState = {
       activeModeLabel: previewParityFailure ? 'Parity mismatch (non-commit)' : reviewState.previewCommand ? 'Preview staged' : 'Editor ready',
-      selectedEntityName: selectedTargetName,
-      selectedEntityDetail: selectedTargetDetail,
+      selectedEntityName: selectedEntity
+        ? describeEntityTitle(currentDocument, selectedEntity)
+        : selectedSurface
+          ? describeSurfaceTitle(selectedSurface)
+          : 'Nothing selected',
+      selectedEntityDetail: selectedEntity
+        ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
+        : selectedSurface
+          ? `${selectedSurface.id} (${selectedSurface.kind})`
+          : 'Click a furniture proxy or shell surface in the viewport to target future edits.',
       previewTitle: previewParityFailure
         ? 'Parity mismatch (non-commit)'
         : reviewState.previewError
@@ -155,8 +153,6 @@ export function createViewerApp(
         ? 'Preview objects are transient. Apply to commit through the deterministic command layer.'
         : previewParityFailure
           ? 'No changes were committed because planner/UI catalog policy parity failed for this request cycle.'
-          : selectedSurface
-            ? 'Surface target selected. Surface preview commands are not yet enabled in this runtime scaffold.'
           : reviewState.redoStack.length > 0
             ? 'Redo is available until a new commit diverges from the undone branch.'
           : 'Every runtime edit path is intended to flow through canonical document commands.'
@@ -204,21 +200,12 @@ export function createViewerApp(
       selectedSurfaceId: selectedSurfaceId ?? null
     });
     clearPreviewState();
-    if (selectedSurfaceId && !selectedEntityId) {
-      reviewState = stageReviewPreview(
-        reviewState,
-        currentDocument,
-        undefined,
-        'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
-      );
-      rebuildScene();
-      return;
-    }
-    const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId);
+    const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId, selectedSurfaceId);
     if (previewDerivation.status === 'error') {
       reviewState = stageReviewPreview(reviewState, currentDocument, undefined, previewDerivation.errorMessage);
       if (previewDerivation.staleContext) {
         selectedEntityId = undefined;
+        selectedSurfaceId = undefined;
       }
       if (previewDerivation.parityFailure) {
         previewParityFailure = previewDerivation.parityFailure;
@@ -256,8 +243,15 @@ export function createViewerApp(
     const before = currentDocument;
     currentDocument = result.document;
     traceRecorder?.recordMutation(result.committedCommand, before, currentDocument);
-    selectedEntityId = extractAffectedEntityId(result.committedCommand) ?? selectedEntityId;
-    selectedSurfaceId = undefined;
+    const affectedEntityId = extractAffectedEntityId(result.committedCommand);
+    const affectedSurfaceId = extractAffectedSurfaceId(result.committedCommand);
+    if (affectedEntityId) {
+      selectedEntityId = affectedEntityId;
+      selectedSurfaceId = undefined;
+    } else if (affectedSurfaceId) {
+      selectedSurfaceId = affectedSurfaceId;
+      selectedEntityId = undefined;
+    }
     rebuildScene();
   }
 
@@ -277,6 +271,9 @@ export function createViewerApp(
     previewParityFailure = null;
     if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
       selectedEntityId = undefined;
+    }
+    if (selectedSurfaceId && !currentDocument.surfaces.some((surface) => surface.id === selectedSurfaceId)) {
+      selectedSurfaceId = undefined;
     }
     rebuildScene();
   }
@@ -302,7 +299,15 @@ export function createViewerApp(
     }
 
     currentDocument = result.document;
-    selectedEntityId = extractAffectedEntityId(result.redoneCommand) ?? selectedEntityId;
+    const affectedEntityId = extractAffectedEntityId(result.redoneCommand);
+    const affectedSurfaceId = extractAffectedSurfaceId(result.redoneCommand);
+    if (affectedEntityId) {
+      selectedEntityId = affectedEntityId;
+      selectedSurfaceId = undefined;
+    } else if (affectedSurfaceId) {
+      selectedSurfaceId = affectedSurfaceId;
+      selectedEntityId = undefined;
+    }
     rebuildScene();
   }
 
@@ -336,14 +341,14 @@ export function createViewerApp(
     raycaster.setFromCamera(pointer, camera);
 
     const intersection = raycaster.intersectObjects(selectableObjects, false)[0];
-    const selection = intersection ? findSelectionTarget(intersection.object) : undefined;
+    const selection = intersection ? findSelectionTarget(intersection.object) : {};
     traceRecorder?.recordInput('viewport.pointerdown', {
       normalizedPointer: { x: pointer.x, y: pointer.y },
-      selectedEntityId: selection?.entityId ?? null,
-      selectedSurfaceId: selection?.surfaceId ?? null
+      selectedEntityId: selection.entityId ?? null,
+      selectedSurfaceId: selection.surfaceId ?? null
     });
-    selectedEntityId = selection?.entityId;
-    selectedSurfaceId = selection?.surfaceId;
+    selectedEntityId = selection.entityId;
+    selectedSurfaceId = selection.entityId ? undefined : selection.surfaceId;
     clearPreviewState();
     rebuildScene();
   }
@@ -392,15 +397,22 @@ export function createViewerApp(
 
 function derivePreviewCommand(
   document: ApartmentDocument,
-  selectedEntityId?: string
+  selectedEntityId?: string,
+  selectedSurfaceId?: string
 ): { command?: ApartmentCommand; parityFailure?: PlannerUiParityFailure } {
   const plannerCandidates = selectedEntityId
     ? deriveSelectedEntityPreviewCandidates(document, selectedEntityId)
-    : deriveAddEntityPreviewCandidates(document);
+    : selectedSurfaceId
+      ? deriveSelectedSurfacePreviewCandidates(document, selectedSurfaceId)
+      : deriveAddEntityPreviewCandidates(document);
 
   const parity = evaluatePlannerUiCatalogParity({
     document,
-    requestKey: selectedEntityId ? 'runtime.selected-entity-preview' : 'runtime.add-entity-preview',
+    requestKey: selectedEntityId
+      ? 'runtime.selected-entity-preview'
+      : selectedSurfaceId
+        ? 'runtime.selected-surface-preview'
+        : 'runtime.add-entity-preview',
     policySnapshot: defaultCatalogPolicySnapshot(document),
     plannerCandidates: plannerCandidates.map((command) => ({ command })),
     uiCandidates: plannerCandidates.map((command) => ({ command }))
@@ -415,7 +427,8 @@ function derivePreviewCommand(
 
 export function derivePreviewForContext(
   document: ApartmentDocument,
-  selectedEntityId?: string
+  selectedEntityId?: string,
+  selectedSurfaceId?: string
 ): PreviewDerivationResult {
   if (selectedEntityId) {
     const selectedEntityExists = document.entities.some((entity) => entity.id === selectedEntityId);
@@ -429,7 +442,18 @@ export function derivePreviewForContext(
     }
   }
 
-  const previewResult = derivePreviewCommand(document, selectedEntityId);
+  if (selectedSurfaceId) {
+    const selectedSurfaceExists = document.surfaces.some((surface) => surface.id === selectedSurfaceId);
+    if (!selectedSurfaceExists) {
+      return {
+        status: 'error',
+        staleContext: true,
+        errorMessage: 'Selection context is stale. Re-select the intended surface and re-preview before applying.'
+      };
+    }
+  }
+
+  const previewResult = derivePreviewCommand(document, selectedEntityId, selectedSurfaceId);
   if (previewResult.parityFailure) {
     return {
       status: 'error',
@@ -450,6 +474,13 @@ export function derivePreviewForContext(
     };
   }
 
+  if (selectedSurfaceId) {
+    return {
+      status: 'error',
+      errorMessage: 'No safe deterministic preview was found for the selected surface.'
+    };
+  }
+
   return {
     status: 'error',
     errorMessage: 'No safe deterministic add preview was found for the current apartment state.'
@@ -458,6 +489,10 @@ export function derivePreviewForContext(
 
 function deriveSelectedEntityPreviewCandidates(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand[] {
   return deriveSelectedEntityPreview(document, selectedEntityId);
+}
+
+function deriveSelectedSurfacePreviewCandidates(document: ApartmentDocument, selectedSurfaceId: string): ApartmentCommand[] {
+  return deriveSelectedSurfacePreview(document, selectedSurfaceId);
 }
 
 function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand[] {
@@ -502,6 +537,46 @@ function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntity
       }
     }
   ];
+}
+
+function deriveSelectedSurfacePreview(document: ApartmentDocument, selectedSurfaceId: string): ApartmentCommand[] {
+  const surface = document.surfaces.find((item) => item.id === selectedSurfaceId);
+  if (!surface) return [];
+  if (surface.finishState.length === 0) return [];
+
+  const nextColorHex = pickSurfacePreviewColor(surface.kind, surface.finishState[0].colorHex);
+
+  return [
+    {
+      type: 'update_surface_material',
+      surfaceId: surface.id,
+      finishState: surface.finishState.map((slotState, index) =>
+        index === 0
+          ? {
+              ...slotState,
+              colorHex: nextColorHex
+            }
+          : { ...slotState }
+      )
+    }
+  ];
+}
+
+function pickSurfacePreviewColor(kind: SurfaceKind, currentColorHex?: string): string {
+  const [primary, alternate] = SURFACE_PREVIEW_COLOR_PALETTE[kind];
+  return normalizeHexColor(currentColorHex) === primary ? alternate : primary;
+}
+
+const SURFACE_PREVIEW_COLOR_PALETTE: Record<SurfaceKind, readonly [string, string]> = {
+  floor: ['#1d4ed8', '#334155'],
+  wall: ['#1d4ed8', '#d9d3c6'],
+  ceiling: ['#1d4ed8', '#f8fafc'],
+  countertop: ['#1d4ed8', '#64748b'],
+  built_in: ['#1d4ed8', '#94a3b8']
+} as const;
+
+function normalizeHexColor(colorHex: string | undefined): string | undefined {
+  return colorHex ? colorHex.trim().toLowerCase() : undefined;
 }
 
 function deriveAddEntityPreviewCandidates(document: ApartmentDocument): ApartmentCommand[] {
@@ -569,9 +644,25 @@ function extractAffectedEntityId(command: ApartmentCommand) {
   }
 }
 
+function extractAffectedSurfaceId(command: ApartmentCommand): string | undefined {
+  if (command.type === 'update_surface_material') {
+    return command.surfaceId;
+  }
+  return undefined;
+}
+
 function describeEntityTitle(document: ApartmentDocument, entity: ApartmentEntity): string {
   const assetName = document.assetCatalog?.find((asset) => asset.id === entity.assetId)?.name ?? entity.assetId;
   return assetName;
+}
+
+function describeSurfaceTitle(surface: ApartmentDocument['surfaces'][number]): string {
+  return `${capitalizeLabel(surface.kind)} surface`;
+}
+
+function capitalizeLabel(value: string): string {
+  if (!value) return value;
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
 }
 
 function describeCommand(command: ApartmentCommand, document: ApartmentDocument): string {
@@ -634,27 +725,40 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
   return `Remove ${entity ? describeEntityTitle(document, entity) : command.entityId} from the current layout.`;
 }
 
-function formatSurfaceKind(kind: SurfaceKind): string {
-  return kind
-    .split('_')
-    .map((segment) => segment.slice(0, 1).toUpperCase() + segment.slice(1))
-    .join(' ');
-}
-
-function findSelectionTarget(object: THREE.Object3D): { entityId?: string; surfaceId?: string } | undefined {
+function findEntityId(object: THREE.Object3D): string | undefined {
   let current: THREE.Object3D | null = object;
   while (current) {
     const targetIdentityEntityId = current.userData.targetIdentity?.entityId;
     if (typeof targetIdentityEntityId === 'string') {
-      return { entityId: targetIdentityEntityId };
+      return targetIdentityEntityId;
     }
     if (typeof current.userData.entityId === 'string') {
-      return { entityId: current.userData.entityId as string };
-    }
-    if (typeof current.userData.surfaceId === 'string') {
-      return { surfaceId: current.userData.surfaceId as string };
+      return current.userData.entityId as string;
     }
     current = current.parent;
   }
   return undefined;
+}
+
+function findSurfaceId(object: THREE.Object3D): string | undefined {
+  let current: THREE.Object3D | null = object;
+  while (current) {
+    if (typeof current.userData.surfaceId === 'string') {
+      return current.userData.surfaceId as string;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function findSelectionTarget(object: THREE.Object3D): { entityId?: string; surfaceId?: string } {
+  const entityId = findEntityId(object);
+  if (entityId) {
+    return { entityId };
+  }
+  const surfaceId = findSurfaceId(object);
+  if (surfaceId) {
+    return { surfaceId };
+  }
+  return {};
 }

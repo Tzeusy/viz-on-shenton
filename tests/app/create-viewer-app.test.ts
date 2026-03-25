@@ -52,4 +52,33 @@ describe('derivePreviewForContext', () => {
       expect(result.command.entityId).toBe('entity-sofa-1');
     }
   });
+
+  it('derives deterministic surface preview commands for selected surfaces', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    const result = derivePreviewForContext(apartment, undefined, 'surface-wall-main');
+
+    expect(result.status).toBe('success');
+    if (result.status !== 'success') {
+      return;
+    }
+    expect(result.command).toMatchObject({
+      type: 'update_surface_material',
+      surfaceId: 'surface-wall-main'
+    });
+  });
+
+  it('returns stale-context messaging when selected surface no longer exists', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    const result = derivePreviewForContext(apartment, undefined, 'surface-gone');
+
+    expect(result.status).toBe('error');
+    if (result.status !== 'error') {
+      return;
+    }
+    expect(result.staleContext).toBe(true);
+    expect(result.errorMessage).toContain('stale');
+    expect(result.errorMessage).toContain('surface');
+  });
 });

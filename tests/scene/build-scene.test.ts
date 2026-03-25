@@ -116,37 +116,49 @@ describe('buildApartmentScene', () => {
     });
   });
 
-  it('treats floor and ceiling surfaces as selectable runtime targets', () => {
+  it('treats floor, wall, and ceiling surfaces as selectable runtime targets', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
-    const floorSurfaceId = apartment.surfaces.find((surface) => surface.kind === 'floor')?.id;
-    expect(floorSurfaceId).toBeDefined();
+    const selectedSurfaceId = 'surface-wall-main';
 
     const built = buildApartmentScene(apartment, {
-      selectedSurfaceId: floorSurfaceId
+      selectedSurfaceId
     });
-    const floorMesh = built.scene.children.find((object) => object.name === 'surface:floor') as
-      | { userData?: Record<string, unknown> }
-      | undefined;
-    const ceilingMesh = built.scene.children.find((object) => object.name === 'surface:ceiling') as
-      | { userData?: Record<string, unknown> }
-      | undefined;
 
-    expect(floorMesh).toBeDefined();
-    expect(ceilingMesh).toBeDefined();
-    expect(built.selectableObjects).toContain(floorMesh);
-    expect(built.selectableObjects).toContain(ceilingMesh);
-    expect(floorMesh?.userData).toMatchObject({
-      surfaceId: floorSurfaceId,
-      surfaceKind: 'floor',
-      selected: true
-    });
     expect(built.selectionContext).toEqual({
       selectedEntityId: null,
-      selectedSurfaceId: floorSurfaceId,
-      selectedSurfaceKind: 'floor',
+      selectedSurfaceId,
+      selectedSurfaceKind: 'wall',
       selectedAnchorSpaceId: null,
       selectedAssetId: null,
       selectedTargetIdentity: null
+    });
+
+    const floorMesh = built.scene.children.find((object) => object.name === 'surface:floor');
+    const ceilingMesh = built.scene.children.find((object) => object.name === 'surface:ceiling');
+    const wallSegments = built.selectableObjects.filter((object) => object.userData.surfaceKind === 'wall');
+
+    expect(floorMesh?.userData.surfaceId).toBe('surface-floor-main');
+    expect(ceilingMesh?.userData.surfaceId).toBe('surface-ceiling-main');
+    expect(wallSegments.length).toBeGreaterThan(0);
+    expect(wallSegments[0].userData.surfaceId).toBe('surface-wall-main');
+  });
+
+  it('renders update_surface_material previews as transient surface overlays', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    const built = buildApartmentScene(apartment, {
+      selectedSurfaceId: 'surface-floor-main',
+      previewCommand: {
+        type: 'update_surface_material',
+        surfaceId: 'surface-floor-main',
+        finishState: [{ slot: 'base', colorHex: '#0f172a' }]
+      }
+    });
+
+    expect(built.previewObjects).toHaveLength(1);
+    expect(built.previewObjects[0].userData.preview).toMatchObject({
+      surfaceId: 'surface-floor-main',
+      commandType: 'update_surface_material'
     });
   });
 

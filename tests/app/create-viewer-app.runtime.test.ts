@@ -244,7 +244,7 @@ beforeEach(() => {
 });
 
 describe('createViewerApp surface targeting', () => {
-  it('blocks preview staging for a selected surface target and emits HUD/trace context', async () => {
+  it('stages preview for a selected surface target and emits HUD/trace context', async () => {
     const apartment = validateApartmentDocument(apartmentFixture);
     const root = new FakeElement();
     const hud = new FakeHudContainer([
@@ -286,15 +286,11 @@ describe('createViewerApp surface targeting', () => {
     expect(floorSurfaceId).toBeDefined();
     expect(pointerInput?.payload?.selectedSurfaceId).toBe(floorSurfaceId);
     expect(previewInput?.payload?.selectedSurfaceId).toBe(floorSurfaceId);
-    expect(previewError?.payload?.message).toBe(
-      'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
-    );
+    expect(previewError).toBeUndefined();
     expect(selectionContext?.selectedSurfaceId).toBe(floorSurfaceId);
-    expect(runtimeState.lastHudState?.previewTitle).toBe('Preview blocked');
-    expect(runtimeState.lastHudState?.previewDetail).toBe(
-      'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
-    );
-    expect(runtimeState.lastHudState?.selectedEntityName).toBe('Surface Floor');
+    expect(runtimeState.lastHudState?.previewTitle).toBe('Preview surface finish change');
+    expect(runtimeState.lastHudState?.previewDetail).toBe(`Update ${floorSurfaceId} finish slots.`);
+    expect(runtimeState.lastHudState?.selectedEntityName).toBe('Floor surface');
 
     app.dispose();
   });

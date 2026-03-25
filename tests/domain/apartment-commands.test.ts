@@ -11,7 +11,9 @@ import {
   type ApartmentCommand
 } from '../../src/domain/apartment-commands';
 
-function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>): ApartmentCommand {
+type AddEntityCommand = Extract<ApartmentCommand, { type: 'add_entity' }>;
+
+function makeAddSofaCommand(overrides?: Partial<AddEntityCommand['entity']>): AddEntityCommand {
   return {
     type: 'add_entity',
     entity: {
@@ -28,8 +30,8 @@ function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type
 }
 
 function makeAddCoffeeTableCommand(
-  overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>
-): ApartmentCommand {
+  overrides?: Partial<AddEntityCommand['entity']>
+): AddEntityCommand {
   return {
     type: 'add_entity',
     entity: {

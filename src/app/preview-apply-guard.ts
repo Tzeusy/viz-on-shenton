@@ -88,7 +88,12 @@ function computeTargetIdentityToken(document: ApartmentDocument, command: Apartm
     return entityIdentityToken(command.entity);
   }
 
-  const target = document.entities.find((entity) => entity.id === command.entityId);
+  const targetEntityId = extractCommandTargetEntityId(command);
+  if (!targetEntityId) {
+    return null;
+  }
+
+  const target = document.entities.find((entity) => entity.id === targetEntityId);
   if (!target) {
     return null;
   }
@@ -102,11 +107,15 @@ function extractCommandTargetEntityId(command: ApartmentCommand): string | null 
       return command.entity.id;
     case 'update_entity_transform':
     case 'update_entity_material':
+    case 'replace_entity_asset':
     case 'remove_entity':
       return command.entityId;
+    case 'update_surface_material':
+    case 'batch_apply':
+      return null;
     default: {
       const exhaustive: never = command;
-      return (exhaustive as { entityId?: string }).entityId ?? null;
+      throw new Error(`Unsupported ApartmentCommand type in extractCommandTargetEntityId: ${(exhaustive as { type?: string }).type ?? 'unknown'}`);
     }
   }
 }

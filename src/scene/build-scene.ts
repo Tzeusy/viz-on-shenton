@@ -3,6 +3,7 @@ import type { ApartmentDocument, PointPx, SurfaceKind } from '../domain/apartmen
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { deriveApartmentGeometry, pxPointToWorld } from './apartment-geometry';
 import { createBaseMaterials } from './materials';
+import { findPrimarySurfaceByKind } from './surface-utils';
 import type { RuntimeTargetIdentity } from './trace-harness';
 
 export interface ApartmentSceneBuildOptions {
@@ -96,6 +97,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
 
   const roomGroup = new THREE.Group();
   roomGroup.name = 'room-overlays';
+  const wallSurface = findPrimarySurfaceByKind(document, 'wall');
   for (const space of document.spaces) {
     const shape = toShape(space.polygonPx, derived);
     const points = shape.getPoints();
@@ -103,6 +105,16 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
       points.map((point: THREE.Vector2) => new THREE.Vector3(point.x, 0.02, point.y))
     );
     const line = new THREE.LineLoop(buffer, materials.roomLine);
+    line.userData = {
+      surfaceId: wallSurface?.id ?? null,
+      surfaceKind: wallSurface?.kind ?? null,
+      anchorSpaceId: wallSurface?.anchorSpaceId ?? null,
+      selected: wallSurface?.id === options.selectedSurfaceId
+    };
+    applySurfaceSelectionVisualState(line, wallSurface?.id === options.selectedSurfaceId);
+    if (wallSurface) {
+      selectableObjects.push(line);
+    }
     roomGroup.add(line);
   }
   scene.add(roomGroup);
@@ -180,20 +192,17 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   };
 }
 
-function findPrimarySurfaceByKind(
-  document: ApartmentDocument,
-  kind: SurfaceKind
-): ApartmentDocument['surfaces'][number] | undefined {
-  return document.surfaces.find((surface) => surface.kind === kind);
-}
-
-function applySurfaceSelectionVisualState(mesh: THREE.Mesh, selected: boolean): void {
+function applySurfaceSelectionVisualState(object: THREE.Object3D, selected: boolean): void {
   if (!selected) return;
-  const material = mesh.material;
-  if (Array.isArray(material)) return;
+  const material = object instanceof THREE.Mesh || object instanceof THREE.Line ? object.material : undefined;
+  if (!material || Array.isArray(material)) return;
   if (material instanceof THREE.MeshStandardMaterial) {
     material.emissive.setHex(0x172554);
     material.emissiveIntensity = 0.28;
+    return;
+  }
+  if (material instanceof THREE.LineBasicMaterial) {
+    material.color.setHex(0x1d4ed8);
   }
 }
 
@@ -260,6 +269,10 @@ function toHexNumber(hex: string, fallback: number): number {
 }
 
 function createPreviewObject(document: ApartmentDocument, command: ApartmentCommand): THREE.Object3D | null {
+  if (command.type === 'update_surface_material') {
+    return createSurfacePreviewObject(document, command);
+  }
+
   if (command.type === 'remove_entity') {
     const existing = document.entities.find((entity) => entity.id === command.entityId);
     if (!existing) return null;
@@ -279,7 +292,7 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
     return mesh;
   }
 
-  if (command.type === 'update_surface_material' || command.type === 'batch_apply') {
+  if (command.type === 'batch_apply') {
     return null;
   }
 
@@ -307,4 +320,89 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
     }
   };
   return mesh;
+}
+
+function createSurfacePreviewObject(
+  document: ApartmentDocument,
+  command: Extract<ApartmentCommand, { type: 'update_surface_material' }>
+): THREE.Object3D | null {
+  const previewDocument = applyApartmentCommand(document, command);
+  const previewSurface = previewDocument.surfaces.find((surface) => surface.id === command.surfaceId);
+  if (!previewSurface) return null;
+
+  const materials = createBaseMaterials(previewDocument);
+  const geometry = deriveApartmentGeometry(previewDocument);
+  const shellShape = toShape(previewDocument.shell.footprintPx, geometry);
+
+  if (previewSurface.kind === 'floor') {
+    const floorGeometry = new THREE.ExtrudeGeometry(shellShape, {
+      depth: previewDocument.shell.floorThicknessM,
+      bevelEnabled: false
+    });
+    floorGeometry.rotateX(-Math.PI / 2);
+    const material = (materials.floor.clone() as THREE.MeshStandardMaterial);
+    material.transparent = true;
+    material.opacity = 0.45;
+    material.emissive.setHex(0x172554);
+    material.emissiveIntensity = 0.16;
+    const mesh = new THREE.Mesh(floorGeometry, material);
+    mesh.position.y = -previewDocument.shell.floorThicknessM + 0.01;
+    mesh.name = `preview:${previewSurface.id}`;
+    mesh.userData = {
+      preview: {
+        surfaceId: previewSurface.id,
+        commandType: command.type
+      }
+    };
+    return mesh;
+  }
+
+  if (previewSurface.kind === 'ceiling') {
+    const ceilingGeometry = new THREE.ExtrudeGeometry(shellShape, {
+      depth: previewDocument.shell.ceilingThicknessM,
+      bevelEnabled: false
+    });
+    ceilingGeometry.rotateX(-Math.PI / 2);
+    const material = (materials.ceiling.clone() as THREE.MeshStandardMaterial);
+    material.transparent = true;
+    material.opacity = 0.45;
+    material.emissive.setHex(0x172554);
+    material.emissiveIntensity = 0.16;
+    const mesh = new THREE.Mesh(ceilingGeometry, material);
+    mesh.position.y = previewDocument.shell.wallHeightM + 0.01;
+    mesh.name = `preview:${previewSurface.id}`;
+    mesh.userData = {
+      preview: {
+        surfaceId: previewSurface.id,
+        commandType: command.type
+      }
+    };
+    return mesh;
+  }
+
+  if (previewSurface.kind === 'wall') {
+    const group = new THREE.Group();
+    group.name = `preview:${previewSurface.id}`;
+    for (const space of previewDocument.spaces) {
+      const shape = toShape(space.polygonPx, geometry);
+      const points = shape.getPoints();
+      const buffer = new THREE.BufferGeometry().setFromPoints(
+        points.map((point: THREE.Vector2) => new THREE.Vector3(point.x, 0.04, point.y))
+      );
+      const material = (materials.roomLine.clone() as THREE.LineBasicMaterial);
+      material.transparent = true;
+      material.opacity = 0.92;
+      const line = new THREE.LineLoop(buffer, material);
+      group.add(line);
+    }
+    group.userData = {
+      preview: {
+        surfaceId: previewSurface.id,
+        commandType: command.type
+      }
+    };
+    return group;
+  }
+
+  return null;
 }
