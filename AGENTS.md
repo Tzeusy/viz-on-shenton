@@ -3,6 +3,7 @@
 - `about/` is the canonical project-shape root for doctrine, RFCs, topology, plans, and direction.
 - The current runtime is a fresh TypeScript/Vite/Three foundation that renders from `public/data/apartment.json`; do not reintroduce hardcoded apartment authority in runtime code.
 - `src/scene/build-scene.ts` now returns scene metadata alongside the Three scene: committed entity objects, selectable objects, preview objects, and selection context. Keep runtime selection grounded on that contract.
+- `src/scene/scene-lifecycle.ts` is the canonical scene teardown helper (`disconnectScene`) and resource summary surface used by runtime rebuild/dispose plus soak/leak tests (`tests/soak/scene-stability.test.ts`).
 - The HUD actions are deterministic scaffolding, not product logic. Future planner/UI work should emit validated `ApartmentCommand`s rather than mutating scene objects directly.
 - OpenSpec is now decomposed into feature-specific v1 changes under `openspec/changes/`: program map, canonical document/command spine, editor runtime/selection, curated asset/material library, review/persistence flow, and natural-language assistant. Extend those instead of growing the original umbrella change.
 - `bd worktree create` currently checks out a minimal backup-only git baseline (`README.md` + `.beads` redirect lineage); implementation beads targeting the full runtime/spec codebase are non-actionable until the intended project baseline is committed/synced onto `main`.

@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:soak": "vitest run tests/soak",
+    "test:ci": "npm run test"
   },
   "dependencies": {
     "three": "^0.179.1"

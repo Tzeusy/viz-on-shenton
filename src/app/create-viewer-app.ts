@@ -4,6 +4,7 @@ import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-doc
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
 import type { SceneTraceRecorder } from '../scene/trace-harness';
+import { disconnectScene } from '../scene/scene-lifecycle';
 import { renderHud, type HudState } from '../ui/hud';
 
 const DEFAULT_CAMERA_POSITION = new THREE.Vector3(0, 5.4, 6.5);
@@ -62,7 +63,7 @@ export function createViewerApp(
   const pointer = new THREE.Vector2();
 
   function rebuildScene() {
-    disposeScene(currentScene);
+    disconnectScene(currentScene);
     const built = buildApartmentScene(currentDocument, {
       selectedEntityId,
       previewCommand
@@ -231,7 +232,7 @@ export function createViewerApp(
       window.removeEventListener('resize', resize);
       renderer.domElement.removeEventListener('pointerdown', onViewportPointerDown);
       controls.dispose();
-      disposeScene(currentScene);
+      disconnectScene(currentScene);
       renderer.dispose();
     }
   };
@@ -419,16 +420,4 @@ function findEntityId(object: THREE.Object3D): string | undefined {
     current = current.parent;
   }
   return undefined;
-}
-
-function disposeScene(scene: THREE.Scene) {
-  scene.traverse((object: THREE.Object3D) => {
-    const mesh = object as THREE.Mesh;
-    mesh.geometry?.dispose?.();
-    if (Array.isArray(mesh.material)) {
-      mesh.material.forEach((material: THREE.Material) => material.dispose());
-    } else {
-      mesh.material?.dispose?.();
-    }
-  });
 }
