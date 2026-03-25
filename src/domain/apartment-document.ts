@@ -503,19 +503,26 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     throw new Error('spaces must contain at least one item');
   }
 
+  const globalIds = new Map<string, string>();
   const openingIds = new Set<string>();
+  const spaceIds = new Set<string>();
   for (const opening of candidate.shell.openings) {
-    if (!opening.id) throw new Error('opening.id is required');
-    assertUniqueId(openingIds, opening.id, 'opening');
+    if (typeof opening.id !== 'string' || opening.id.length === 0) {
+      throw new Error('opening.id is required and must be a non-empty string');
+    }
+    registerCanonicalId(globalIds, opening.id, 'opening');
+    openingIds.add(opening.id);
     if (opening.startRatio >= opening.endRatio) {
       throw new Error(`opening ${opening.id} must have startRatio < endRatio`);
     }
   }
 
-  const spaceIds = new Set<string>();
   for (const space of candidate.spaces) {
-    if (!space.id) throw new Error('space.id is required');
-    assertUniqueId(spaceIds, space.id, 'space');
+    if (typeof space.id !== 'string' || space.id.length === 0) {
+      throw new Error('space.id is required and must be a non-empty string');
+    }
+    registerCanonicalId(globalIds, space.id, 'space');
+    spaceIds.add(space.id);
     if (!space.name) throw new Error('space.name is required');
     if (!Array.isArray(space.polygonPx) || space.polygonPx.length < 3) {
       throw new Error(`space ${space.id} must contain at least 3 polygon points`);
@@ -525,8 +532,11 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   if (!Array.isArray(candidate.surfaces)) throw new Error('surfaces must be an array');
   const surfaceIds = new Set<string>();
   for (const surface of candidate.surfaces) {
-    if (!surface.id) throw new Error('surface.id is required');
-    assertUniqueId(surfaceIds, surface.id, 'surface');
+    if (typeof surface.id !== 'string' || surface.id.length === 0) {
+      throw new Error('surface.id is required and must be a non-empty string');
+    }
+    registerCanonicalId(globalIds, surface.id, 'surface');
+    surfaceIds.add(surface.id);
     if (!surface.kind) throw new Error(`surface ${surface.id} kind is required`);
     if (!SURFACE_KIND_VALUES.has(surface.kind)) {
       throw new Error(`surface ${surface.id} kind must be one of ${Array.from(SURFACE_KIND_VALUES).join(', ')}`);
@@ -572,20 +582,17 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     materialIds.add(candidate.materialCatalog.ceiling.id);
   }
 
-  let assetCatalogById: Map<string, AssetDefinition> | null = null;
+  const assetCatalogById = new Map<string, AssetDefinition>();
   if (candidate.assetCatalog) {
     if (!Array.isArray(candidate.assetCatalog)) {
       throw new Error('assetCatalog must be an array when provided');
     }
 
-    assetCatalogById = new Map<string, AssetDefinition>();
     for (const asset of candidate.assetCatalog) {
-      if (!asset.id) {
-        throw new Error('asset.id is required');
+      if (typeof asset.id !== 'string' || asset.id.length === 0) {
+        throw new Error('asset.id is required and must be a non-empty string');
       }
-      if (assetCatalogById.has(asset.id)) {
-        throw new Error(`asset.id ${asset.id} must be unique`);
-      }
+      registerCanonicalId(globalIds, asset.id, 'asset');
       if (!Array.isArray(asset.finishSlots)) {
         throw new Error(`asset ${asset.id} finishSlots must be an array`);
       }
@@ -594,13 +601,25 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   }
 
   if (!Array.isArray(candidate.entities)) throw new Error('entities must be an array');
+  if (!candidate.assetCatalog && candidate.entities.length > 0) {
+    throw new Error('assetCatalog is required when entities are present');
+  }
   const entityIds = new Set<string>();
   for (const entity of candidate.entities) {
-    if (!entity.id) throw new Error('entity.id is required');
-    assertUniqueId(entityIds, entity.id, 'entity');
-    if (!entity.assetId) throw new Error(`entity ${entity.id} assetId is required`);
+    if (typeof entity.id !== 'string' || entity.id.length === 0) {
+      throw new Error('entity.id is required and must be a non-empty string');
+    }
+    registerCanonicalId(globalIds, entity.id, 'entity');
+    entityIds.add(entity.id);
+    if (typeof entity.assetId !== 'string' || entity.assetId.length === 0) {
+      throw new Error(`entity ${entity.id} assetId is required`);
+    }
     if (!spaceIds.has(entity.anchorSpaceId)) {
       throw new Error(`entity ${entity.id} anchorSpaceId ${entity.anchorSpaceId} not found in spaces`);
+    }
+    const asset = assetCatalogById.get(entity.assetId);
+    if (!asset) {
+      throw new Error(`entity ${entity.id} assetId ${entity.assetId} not found in assetCatalog`);
     }
     if (!Array.isArray(entity.materialOverrides)) throw new Error(`entity ${entity.id} materialOverrides must be an array`);
     for (const slotState of entity.materialOverrides) {
@@ -612,29 +631,36 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
       }
     }
 
-    if (assetCatalogById) {
-      const asset = assetCatalogById.get(entity.assetId);
-      if (!asset) {
-        throw new Error(`entity ${entity.id} assetId ${entity.assetId} not found in assetCatalog`);
-      }
-
-      const allowedSlots = new Set(asset.finishSlots);
-      for (const slotState of entity.materialOverrides) {
-        if (!allowedSlots.has(slotState.slot)) {
-          throw new Error(
-            `entity ${entity.id} materialOverride slot ${slotState.slot} is not defined in asset ${entity.assetId} finishSlots`
-          );
-        }
+    const allowedSlots = new Set(asset.finishSlots);
+    for (const slotState of entity.materialOverrides) {
+      if (!allowedSlots.has(slotState.slot)) {
+        throw new Error(
+          `entity ${entity.id} materialOverride slot ${slotState.slot} is not defined in asset ${entity.assetId} finishSlots`
+        );
       }
     }
   }
 
   if (!Array.isArray(candidate.constraints)) throw new Error('constraints must be an array');
   const constraintIds = new Set<string>();
-  for (const constraint of candidate.constraints) {
-    if (!constraint.id) throw new Error('constraint.id is required');
+  for (const [index, constraint] of candidate.constraints.entries()) {
+    if (!constraint || typeof constraint !== 'object') {
+      throw new Error(`constraints[${index}] must be a non-null object`);
+    }
+    if (typeof constraint.id !== 'string' || constraint.id.length === 0) {
+      throw new Error('constraint.id is required and must be a non-empty string');
+    }
     assertUniqueId(constraintIds, constraint.id, 'constraint');
-    if (constraint.type === 'opening_clearance' && !openingIds.has(constraint.openingId)) {
+    if (constraint.type !== 'opening_clearance') {
+      throw new Error(`constraint ${constraint.id} has unsupported type ${constraint.type}`);
+    }
+    if (typeof constraint.openingId !== 'string' || constraint.openingId.length === 0) {
+      throw new Error(`constraint ${constraint.id} openingId is required and must be a non-empty string`);
+    }
+    if (typeof constraint.clearanceM !== 'number' || !Number.isFinite(constraint.clearanceM)) {
+      throw new Error(`constraint ${constraint.id} clearanceM is required and must be a finite number`);
+    }
+    if (!openingIds.has(constraint.openingId)) {
       throw new Error(`constraint ${constraint.id} openingId ${constraint.openingId} not found in shell.openings`);
     }
   }
@@ -702,6 +728,17 @@ function assertMigrationProvenance(migration: ApartmentMigrationProvenance): voi
   if (!migration.migratedAtIso) {
     throw new Error('snapshot.migration.migratedAtIso is required');
   }
+}
+
+function registerCanonicalId(globalIds: Map<string, string>, id: string, scope: string): void {
+  const existingScope = globalIds.get(id);
+  if (existingScope) {
+    if (existingScope === scope) {
+      throw new Error(`${scope}.id ${id} must be unique`);
+    }
+    throw new Error(`duplicate id ${id} found in ${existingScope} and ${scope}`);
+  }
+  globalIds.set(id, scope);
 }
 
 function assertFinishSlotState(slotState: unknown, owner: string): asserts slotState is FinishSlotState {

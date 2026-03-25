@@ -290,6 +290,107 @@ describe('validateApartmentDocument', () => {
     expect(() => validateApartmentDocument(candidate)).toThrow('is not defined in asset');
   });
 
+  it('rejects duplicate canonical IDs across openings, spaces, surfaces, entities, and assets', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.shell.openings[0].id = candidate.spaces[0].id;
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('duplicate id');
+  });
+
+  it('rejects entities anchored to non-existent spaces', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.entities = [
+      {
+        id: 'entity-sofa-1',
+        kind: 'furniture',
+        assetId: 'asset-sofa-2seat',
+        anchorSpaceId: 'space-missing',
+        positionM: { x: 0.5, z: 0.5 },
+        rotationDeg: 0,
+        materialOverrides: []
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('anchorSpaceId');
+  });
+
+  it('rejects entities referencing non-existent assets', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.entities = [
+      {
+        id: 'entity-sofa-1',
+        kind: 'furniture',
+        assetId: 'asset-missing',
+        anchorSpaceId: 'space-living-dining',
+        positionM: { x: 0.5, z: 0.5 },
+        rotationDeg: 0,
+        materialOverrides: []
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('assetId asset-missing not found in assetCatalog');
+  });
+
+  it('rejects entities when assetCatalog is omitted', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.entities = [
+      {
+        id: 'entity-sofa-1',
+        kind: 'furniture',
+        assetId: 'asset-sofa-2seat',
+        anchorSpaceId: 'space-living-dining',
+        positionM: { x: 0.5, z: 0.5 },
+        rotationDeg: 0,
+        materialOverrides: []
+      }
+    ];
+    delete candidate.assetCatalog;
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('assetCatalog is required when entities are present');
+  });
+
+  it('rejects non-string canonical identifiers at runtime', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.shell.openings[0].id = 123;
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('opening.id is required and must be a non-empty string');
+  });
+
+  it('rejects opening clearance constraints referencing non-existent openings', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.constraints = [
+      {
+        id: 'constraint-opening-1',
+        type: 'opening_clearance',
+        openingId: 'opening-missing',
+        clearanceM: 0.9
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('openingId');
+  });
+
+  it('rejects malformed constraint entries with controlled validation errors', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.constraints = [null];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('constraints[0] must be a non-null object');
+  });
+
+  it('rejects unsupported constraint types', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.constraints = [
+      {
+        id: 'constraint-unsupported-1',
+        type: 'unknown',
+        openingId: 'opening-entry-main',
+        clearanceM: 0.9
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('unsupported type');
+  });
+
   it('infers legacy asset finish slots from history and entity material overrides', () => {
     const legacy = {
       schemaVersion: LEGACY_SCHEMA_VERSION,
