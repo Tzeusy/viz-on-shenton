@@ -909,7 +909,7 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
   }
 
   if (command.type === 'update_surface_material') {
-    return `Apply finish updates to ${command.surfaceId}.`;
+    return `Update ${command.surfaceId} finish slots.`;
   }
 
   if (command.type === 'batch_apply') {
