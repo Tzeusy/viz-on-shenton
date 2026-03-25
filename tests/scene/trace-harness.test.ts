@@ -13,7 +13,9 @@ import {
   validateSceneTraceReplay
 } from '../../src/scene/trace-harness';
 
-function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>): ApartmentCommand {
+function makeAddSofaCommand(
+  overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>
+): Extract<ApartmentCommand, { type: 'add_entity' }> {
   return {
     type: 'add_entity',
     entity: {
@@ -84,6 +86,44 @@ describe('trace harness', () => {
     expect(result.ok).toBe(false);
     expect(result.failedSequence).toBe(1);
     expect(result.reason).toContain('digest mismatch');
+  });
+
+  it('replays batch_apply mutations deterministically across command families', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const command: ApartmentCommand = {
+      type: 'batch_apply',
+      commands: [
+        makeAddSofaCommand(),
+        {
+          type: 'replace_entity_asset',
+          entityId: 'entity-sofa-1',
+          assetId: 'asset-coffee-table-round',
+          materialOverrides: [{ slot: 'top', materialId: 'material-table-top-oak' }]
+        },
+        {
+          type: 'update_surface_material',
+          surfaceId: 'surface-floor-main',
+          finishState: [{ slot: 'base', colorHex: '#f5f5dc' }]
+        }
+      ]
+    };
+    const recorder = new SceneTraceRecorder(makeClock([1000]));
+    const next = applyApartmentCommand(apartment, command);
+    recorder.recordMutation(command, apartment, next);
+
+    const trace = recorder.finish({ seed: 99, issueId: 'viz-kvt1' });
+    const replayValidation = validateSceneTraceReplay(apartment, trace);
+    const replayed = replaySceneTrace(apartment, trace);
+
+    expect(replayValidation.ok).toBe(true);
+    expect(replayed.document.entities).toHaveLength(1);
+    expect(replayed.document.entities[0]).toMatchObject({
+      id: 'entity-sofa-1',
+      assetId: 'asset-coffee-table-round'
+    });
+    expect(replayed.document.surfaces.find((surface) => surface.id === 'surface-floor-main')?.finishState).toEqual([
+      { slot: 'base', colorHex: '#f5f5dc' }
+    ]);
   });
 
   it('converts a fuzz failure into a stable regression case payload', () => {

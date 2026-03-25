@@ -297,7 +297,22 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
   }
 
   const previewDocument = applyApartmentCommand(document, command);
-  const previewEntityId = command.type === 'add_entity' ? command.entity.id : command.entityId;
+  let previewEntityId: string | undefined;
+  switch (command.type) {
+    case 'add_entity':
+      previewEntityId = command.entity.id;
+      break;
+    case 'update_entity_transform':
+    case 'replace_entity_asset':
+    case 'update_entity_material':
+      previewEntityId = command.entityId;
+      break;
+    default: {
+      const exhaustive: never = command;
+      previewEntityId = (exhaustive as { entityId?: string }).entityId;
+    }
+  }
+  if (!previewEntityId) return null;
   const previewEntity = previewDocument.entities.find((entity) => entity.id === previewEntityId);
   if (!previewEntity) return null;
 
