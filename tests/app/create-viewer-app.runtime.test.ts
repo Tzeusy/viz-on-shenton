@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import apartmentFixture from '../../public/data/apartment.json';
 import { validateApartmentDocument } from '../../src/domain/apartment-document';
+import { PREVIEW_POLICY_DRIFT_CODE } from '../../src/app/review-flow';
 
 const runtimeState = vi.hoisted(() => ({
   lastHudState: null as Record<string, unknown> | null,
@@ -291,8 +292,113 @@ describe('createViewerApp surface targeting', () => {
     expect(previewError).toBeUndefined();
     expect(selectionContext?.selectedSurfaceId).toBe(floorSurfaceId);
     expect(runtimeState.lastHudState?.previewTitle).toBe('Preview surface finish change');
-    expect(runtimeState.lastHudState?.previewDetail).toBe(`Update ${floorSurfaceId} finish slots.`);
+    expect(runtimeState.lastHudState?.previewDetail).toBe(`Apply finish updates to ${floorSurfaceId}.`);
     expect(runtimeState.lastHudState?.selectedEntityName).toBe('Floor surface');
+
+    app.dispose();
+  });
+
+  it('commits apply when the request-cycle policy snapshot revision remains stable', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+    const mutations: Array<Record<string, unknown>> = [];
+    const publishes: Array<{ zone: string; payload: Record<string, unknown> }> = [];
+    let policySnapshot = {
+      revisionId: 'catalog-r1',
+      approvedAssetIds: (apartment.assetCatalog ?? []).map((asset) => asset.id),
+      retiredAssetIds: []
+    };
+
+    const traceRecorder = {
+      recordInput() {},
+      recordZonePublish(zone: string, payload: Record<string, unknown>) {
+        publishes.push({ zone, payload });
+      },
+      recordTiming() {},
+      recordMutation(command: Record<string, unknown>) {
+        mutations.push(command);
+      }
+    };
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, {
+      traceRecorder: traceRecorder as never,
+      catalogPolicySnapshotProvider: () => policySnapshot
+    });
+
+    hud.click('preview-edit');
+    hud.click('apply-edit');
+
+    expect(mutations).toHaveLength(1);
+    expect(publishes.find((entry) => entry.zone === 'runtime.policy_revision_drift')).toBeUndefined();
+
+    app.dispose();
+  });
+
+  it('blocks apply with machine-readable non-commit policy-drift reason when revision changes mid-cycle', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+    const mutations: Array<Record<string, unknown>> = [];
+    const publishes: Array<{ zone: string; payload: Record<string, unknown> }> = [];
+    let policySnapshot = {
+      revisionId: 'catalog-r1',
+      approvedAssetIds: (apartment.assetCatalog ?? []).map((asset) => asset.id),
+      retiredAssetIds: []
+    };
+
+    const traceRecorder = {
+      recordInput() {},
+      recordZonePublish(zone: string, payload: Record<string, unknown>) {
+        publishes.push({ zone, payload });
+      },
+      recordTiming() {},
+      recordMutation(command: Record<string, unknown>) {
+        mutations.push(command);
+      }
+    };
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, {
+      traceRecorder: traceRecorder as never,
+      catalogPolicySnapshotProvider: () => policySnapshot
+    });
+
+    hud.click('preview-edit');
+    policySnapshot = {
+      ...policySnapshot,
+      revisionId: 'catalog-r2'
+    };
+    hud.click('apply-edit');
+
+    const driftPublish = publishes.find((entry) => entry.zone === 'runtime.policy_revision_drift');
+
+    expect(mutations).toHaveLength(0);
+    expect(driftPublish?.payload).toMatchObject({
+      reasonCode: PREVIEW_POLICY_DRIFT_CODE,
+      stagedPolicyRevisionId: 'catalog-r1',
+      activePolicyRevisionId: 'catalog-r2',
+      nonCommit: true
+    });
+    expect(runtimeState.lastHudState?.previewTitle).toBe('Preview blocked');
+    expect(String(runtimeState.lastHudState?.previewDetail)).toContain(
+      'No changes were committed because active catalog policy changed during this request cycle.'
+    );
 
     app.dispose();
   });

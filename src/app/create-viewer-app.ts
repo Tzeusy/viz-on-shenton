@@ -6,6 +6,7 @@ import { buildCatalogDiscoveryContext } from '../domain/catalog-discovery';
 import {
   defaultCatalogPolicySnapshot,
   evaluatePlannerUiCatalogParity,
+  type CatalogPolicySnapshot,
   type PlannerUiParityFailure
 } from '../domain/planner-ui-catalog-parity';
 import { computeInspectionPose } from './inspection';
@@ -21,6 +22,7 @@ import {
 } from './snapshot-runtime';
 import { renderHud, type HudState } from '../ui/hud';
 import {
+  PREVIEW_POLICY_DRIFT_CODE,
   applyStagedReviewPreview,
   clearReviewPreview,
   createReviewFlowState,
@@ -35,6 +37,7 @@ const DEFAULT_CONTROL_TARGET = new THREE.Vector3(0, 0.6, 0);
 export interface ViewerAppOptions {
   traceRecorder?: SceneTraceRecorder;
   captureTimingEvents?: boolean;
+  catalogPolicySnapshotProvider?: (document: ApartmentDocument) => CatalogPolicySnapshot;
 }
 
 export type PreviewDerivationResult =
@@ -63,6 +66,7 @@ export function createViewerApp(
   let selectedSurfaceId: string | undefined;
   let reviewState = createReviewFlowState();
   let previewParityFailure: PlannerUiParityFailure | null = null;
+  let cyclePolicySnapshot: CatalogPolicySnapshot | null = null;
   let snapshotNotice: SnapshotNotice | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
@@ -216,9 +220,35 @@ export function createViewerApp(
     hud.querySelector<HTMLElement>(`[data-action="${action}"]`)?.addEventListener('click', handler);
   }
 
+  function resolveActivePolicySnapshot(document: ApartmentDocument): CatalogPolicySnapshot {
+    const fromProvider = options.catalogPolicySnapshotProvider?.(document);
+    if (fromProvider) {
+      return {
+        revisionId: fromProvider.revisionId,
+        approvedAssetIds: [...fromProvider.approvedAssetIds],
+        retiredAssetIds: [...fromProvider.retiredAssetIds],
+        compatibilityAssetIdsByRequestKey: fromProvider.compatibilityAssetIdsByRequestKey
+          ? structuredClone(fromProvider.compatibilityAssetIdsByRequestKey)
+          : undefined
+      };
+    }
+    return defaultCatalogPolicySnapshot(document);
+  }
+
+  function bindCyclePolicySnapshot(document: ApartmentDocument): CatalogPolicySnapshot {
+    if (cyclePolicySnapshot) {
+      return cyclePolicySnapshot;
+    }
+    // openspec/.../catalog-versioning-and-release-policy/spec.md R4:
+    // keep one active policy snapshot stable for a single preview/apply cycle.
+    cyclePolicySnapshot = resolveActivePolicySnapshot(document);
+    return cyclePolicySnapshot;
+  }
+
   function clearPreviewState() {
     reviewState = clearReviewPreview(reviewState);
     previewParityFailure = null;
+    cyclePolicySnapshot = null;
   }
 
   function stagePreviewCommand() {
@@ -228,7 +258,8 @@ export function createViewerApp(
     });
     snapshotNotice = null;
     clearPreviewState();
-    const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId, selectedSurfaceId);
+    const policySnapshot = bindCyclePolicySnapshot(currentDocument);
+    const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId, selectedSurfaceId, policySnapshot);
     if (previewDerivation.status === 'error') {
       reviewState = stageReviewPreview(reviewState, currentDocument, undefined, previewDerivation.errorMessage);
       if (previewDerivation.staleContext) {
@@ -246,24 +277,42 @@ export function createViewerApp(
       rebuildScene();
       return;
     }
-    reviewState = stageReviewPreview(reviewState, currentDocument, previewDerivation.command);
+    reviewState = stageReviewPreview(reviewState, currentDocument, previewDerivation.command, undefined, {
+      policyRevisionId: policySnapshot.revisionId
+    });
     rebuildScene();
   }
 
   function applyPreviewCommand() {
     const hadPreview = Boolean(reviewState.previewCommand);
+    const stagedPolicyRevisionId = reviewState.previewPolicyRevisionId;
+    const activePolicySnapshot = resolveActivePolicySnapshot(currentDocument);
     traceRecorder?.recordInput('hud.apply-edit', {
       hasPreviewCommand: hadPreview,
       hasParityFailure: Boolean(previewParityFailure),
+      stagedPolicyRevisionId: stagedPolicyRevisionId ?? null,
+      activePolicyRevisionId: activePolicySnapshot.revisionId,
       selectedEntityId: selectedEntityId ?? null,
       selectedSurfaceId: selectedSurfaceId ?? null
     });
     if (previewParityFailure) return;
     if (!hadPreview) return;
-    const result = applyStagedReviewPreview(reviewState, currentDocument);
+    const result = applyStagedReviewPreview(reviewState, currentDocument, {
+      currentPolicyRevisionId: activePolicySnapshot.revisionId
+    });
     reviewState = result.state;
     previewParityFailure = null;
+    cyclePolicySnapshot = null;
     if (!result.committedCommand) {
+      if (result.state.previewErrorCode === PREVIEW_POLICY_DRIFT_CODE) {
+        traceRecorder?.recordZonePublish('runtime.policy_revision_drift', {
+          reasonCode: PREVIEW_POLICY_DRIFT_CODE,
+          stagedPolicyRevisionId: stagedPolicyRevisionId ?? null,
+          activePolicyRevisionId: activePolicySnapshot.revisionId,
+          nonCommit: true,
+          guidance: 'Refresh catalog-backed suggestions and regenerate preview before applying.'
+        });
+      }
       rebuildScene();
       return;
     }
@@ -300,6 +349,7 @@ export function createViewerApp(
     lastKnownGoodDocument = currentDocument;
     reviewState = result.state;
     previewParityFailure = null;
+    cyclePolicySnapshot = null;
     snapshotNotice = null;
     if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
       selectedEntityId = undefined;
@@ -323,6 +373,7 @@ export function createViewerApp(
     const result = redoCommittedReviewCommand(reviewState, currentDocument);
     reviewState = result.state;
     previewParityFailure = null;
+    cyclePolicySnapshot = null;
     if (!result.redoneCommand) {
       if (reviewState.previewError) {
         rebuildScene();
@@ -394,6 +445,7 @@ export function createViewerApp(
     selectedSurfaceId = undefined;
     reviewState = createReviewFlowState();
     previewParityFailure = null;
+    cyclePolicySnapshot = null;
     snapshotNotice = next.notice;
     if (snapshotNotice?.severity === 'error') {
       traceRecorder?.recordZonePublish('runtime.persistence_error', { message: snapshotNotice.detail });
@@ -530,6 +582,7 @@ function describeRecoveryAction(action: SnapshotNotice['recoveryAction']): strin
 
 function derivePreviewCommand(
   document: ApartmentDocument,
+  policySnapshot: CatalogPolicySnapshot,
   selectedEntityId?: string,
   selectedSurfaceId?: string
 ): { command?: ApartmentCommand; parityFailure?: PlannerUiParityFailure } {
@@ -546,7 +599,7 @@ function derivePreviewCommand(
       : selectedSurfaceId
         ? 'runtime.selected-surface-preview'
         : 'runtime.add-entity-preview',
-    policySnapshot: defaultCatalogPolicySnapshot(document),
+    policySnapshot,
     plannerCandidates: plannerCandidates.map((command) => ({ command })),
     uiCandidates: plannerCandidates.map((command) => ({ command }))
   });
@@ -561,7 +614,8 @@ function derivePreviewCommand(
 export function derivePreviewForContext(
   document: ApartmentDocument,
   selectedEntityId?: string,
-  selectedSurfaceId?: string
+  selectedSurfaceId?: string,
+  policySnapshot?: CatalogPolicySnapshot
 ): PreviewDerivationResult {
   if (selectedEntityId) {
     const selectedEntityExists = document.entities.some((entity) => entity.id === selectedEntityId);
@@ -586,7 +640,12 @@ export function derivePreviewForContext(
     }
   }
 
-  const previewResult = derivePreviewCommand(document, selectedEntityId, selectedSurfaceId);
+  const previewResult = derivePreviewCommand(
+    document,
+    policySnapshot ?? defaultCatalogPolicySnapshot(document),
+    selectedEntityId,
+    selectedSurfaceId
+  );
   if (previewResult.parityFailure) {
     return {
       status: 'error',

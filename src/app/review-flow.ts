@@ -2,12 +2,25 @@ import type { ApartmentDocument, ApartmentHistoryEntry } from '../domain/apartme
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 
 export const PREVIEW_STALE_MESSAGE = 'Preview is stale because committed state changed. Re-preview before applying.';
+export const PREVIEW_POLICY_DRIFT_CODE = 'stale.policy_revision_mismatch' as const;
+export const PREVIEW_POLICY_DRIFT_MESSAGE =
+  'No changes were committed because active catalog policy changed during this request cycle. Refresh preview before applying.';
 
 export interface ReviewFlowState {
   previewCommand?: ApartmentCommand;
   previewBaseRevision?: string;
+  previewPolicyRevisionId?: string;
   previewError: string | null;
+  previewErrorCode?: string;
   redoStack: ApartmentHistoryEntry[];
+}
+
+export interface ReviewFlowPreviewMetadata {
+  policyRevisionId?: string;
+}
+
+export interface ReviewFlowApplyOptions {
+  currentPolicyRevisionId?: string;
 }
 
 export interface ReviewFlowMutation {
@@ -34,14 +47,17 @@ export function stageReviewPreview(
   state: ReviewFlowState,
   document: ApartmentDocument,
   command: ApartmentCommand | undefined,
-  blockedReason?: string
+  blockedReason?: string,
+  metadata?: ReviewFlowPreviewMetadata
 ): ReviewFlowState {
   if (!command) {
     return {
       ...state,
       previewCommand: undefined,
       previewBaseRevision: undefined,
-      previewError: blockedReason ?? null
+      previewPolicyRevisionId: undefined,
+      previewError: blockedReason ?? null,
+      previewErrorCode: undefined
     };
   }
 
@@ -49,7 +65,9 @@ export function stageReviewPreview(
     ...state,
     previewCommand: structuredClone(command),
     previewBaseRevision: deriveReviewRevision(document),
-    previewError: null
+    previewPolicyRevisionId: metadata?.policyRevisionId,
+    previewError: null,
+    previewErrorCode: undefined
   };
 }
 
@@ -58,11 +76,17 @@ export function clearReviewPreview(state: ReviewFlowState): ReviewFlowState {
     ...state,
     previewCommand: undefined,
     previewBaseRevision: undefined,
-    previewError: null
+    previewPolicyRevisionId: undefined,
+    previewError: null,
+    previewErrorCode: undefined
   };
 }
 
-export function applyStagedReviewPreview(state: ReviewFlowState, document: ApartmentDocument): ReviewFlowMutation {
+export function applyStagedReviewPreview(
+  state: ReviewFlowState,
+  document: ApartmentDocument,
+  options: ReviewFlowApplyOptions = {}
+): ReviewFlowMutation {
   if (!state.previewCommand) {
     return { document, state };
   }
@@ -74,7 +98,27 @@ export function applyStagedReviewPreview(state: ReviewFlowState, document: Apart
         ...state,
         previewCommand: undefined,
         previewBaseRevision: undefined,
-        previewError: PREVIEW_STALE_MESSAGE
+        previewPolicyRevisionId: undefined,
+        previewError: PREVIEW_STALE_MESSAGE,
+        previewErrorCode: 'stale.base_revision_mismatch'
+      }
+    };
+  }
+
+  if (
+    state.previewPolicyRevisionId !== undefined &&
+    options.currentPolicyRevisionId !== undefined &&
+    state.previewPolicyRevisionId !== options.currentPolicyRevisionId
+  ) {
+    return {
+      document,
+      state: {
+        ...state,
+        previewCommand: undefined,
+        previewBaseRevision: undefined,
+        previewPolicyRevisionId: undefined,
+        previewError: PREVIEW_POLICY_DRIFT_MESSAGE,
+        previewErrorCode: PREVIEW_POLICY_DRIFT_CODE
       }
     };
   }
@@ -89,7 +133,9 @@ export function applyStagedReviewPreview(state: ReviewFlowState, document: Apart
         ...state,
         previewCommand: undefined,
         previewBaseRevision: undefined,
+        previewPolicyRevisionId: undefined,
         previewError: null,
+        previewErrorCode: undefined,
         redoStack: []
       }
     };
@@ -100,7 +146,9 @@ export function applyStagedReviewPreview(state: ReviewFlowState, document: Apart
         ...state,
         previewCommand: undefined,
         previewBaseRevision: undefined,
-        previewError: formatApplyRejectedMessage(error)
+        previewPolicyRevisionId: undefined,
+        previewError: formatApplyRejectedMessage(error),
+        previewErrorCode: 'apply.validation_rejected'
       }
     };
   }
@@ -121,7 +169,9 @@ export function undoCommittedReviewCommand(state: ReviewFlowState, document: Apa
       ...state,
       previewCommand: undefined,
       previewBaseRevision: undefined,
+      previewPolicyRevisionId: undefined,
       previewError: null,
+      previewErrorCode: undefined,
       redoStack: [...state.redoStack, structuredClone(entry)]
     }
   };
@@ -143,7 +193,9 @@ export function redoCommittedReviewCommand(state: ReviewFlowState, document: Apa
         ...state,
         previewCommand: undefined,
         previewBaseRevision: undefined,
+        previewPolicyRevisionId: undefined,
         previewError: null,
+        previewErrorCode: undefined,
         redoStack: state.redoStack.slice(0, -1)
       }
     };
@@ -154,7 +206,9 @@ export function redoCommittedReviewCommand(state: ReviewFlowState, document: Apa
         ...state,
         previewCommand: undefined,
         previewBaseRevision: undefined,
+        previewPolicyRevisionId: undefined,
         previewError: formatRedoRejectedMessage(error),
+        previewErrorCode: 'redo.validation_rejected',
         redoStack: []
       }
     };

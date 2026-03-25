@@ -5,6 +5,8 @@ import { applyApartmentCommand, type ApartmentCommand } from '../../src/domain/a
 import {
   applyStagedReviewPreview,
   createReviewFlowState,
+  PREVIEW_POLICY_DRIFT_CODE,
+  PREVIEW_POLICY_DRIFT_MESSAGE,
   PREVIEW_STALE_MESSAGE,
   redoCommittedReviewCommand,
   stageReviewPreview,
@@ -124,6 +126,57 @@ describe('review flow state', () => {
     expect(result.state.previewError).toBe(PREVIEW_STALE_MESSAGE);
     expect(result.document.entities[0].rotationDeg).toBe(0);
     expect(result.document.entities[0].materialOverrides).toEqual([{ slot: 'upholstery', colorHex: '#1d4ed8' }]);
+  });
+
+  it('applies staged preview when bound policy revision is still active for this request cycle', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const initialState = createReviewFlowState();
+    const staged = stageReviewPreview(initialState, apartment, makeAddSofaCommand(), undefined, {
+      policyRevisionId: 'catalog-r1'
+    });
+
+    const result = applyStagedReviewPreview(staged, apartment, {
+      currentPolicyRevisionId: 'catalog-r1'
+    });
+
+    expect(result.committedCommand?.type).toBe('add_entity');
+    expect(result.state.previewError).toBeNull();
+    expect(result.state.previewErrorCode).toBeUndefined();
+    expect(result.document.entities.some((entity) => entity.id === 'entity-sofa-1')).toBe(true);
+  });
+
+  it('rejects staged preview apply with explicit policy drift reason when policy revision changes mid-cycle', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const initialState = createReviewFlowState();
+    const staged = stageReviewPreview(initialState, apartment, makeAddSofaCommand(), undefined, {
+      policyRevisionId: 'catalog-r1'
+    });
+
+    const result = applyStagedReviewPreview(staged, apartment, {
+      currentPolicyRevisionId: 'catalog-r2'
+    });
+
+    expect(result.committedCommand).toBeUndefined();
+    expect(result.state.previewErrorCode).toBe(PREVIEW_POLICY_DRIFT_CODE);
+    expect(result.state.previewError).toBe(PREVIEW_POLICY_DRIFT_MESSAGE);
+    expect(result.document.entities).toHaveLength(0);
+  });
+
+  it('rejects apply on empty-string policy drift values when both revisions are explicitly provided', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const initialState = createReviewFlowState();
+    const staged = stageReviewPreview(initialState, apartment, makeAddSofaCommand(), undefined, {
+      policyRevisionId: ''
+    });
+
+    const result = applyStagedReviewPreview(staged, apartment, {
+      currentPolicyRevisionId: 'catalog-r2'
+    });
+
+    expect(result.committedCommand).toBeUndefined();
+    expect(result.state.previewErrorCode).toBe(PREVIEW_POLICY_DRIFT_CODE);
+    expect(result.state.previewError).toBe(PREVIEW_POLICY_DRIFT_MESSAGE);
+    expect(result.document.entities).toHaveLength(0);
   });
 
   it('surfaces actionable apply rejection messaging', () => {
