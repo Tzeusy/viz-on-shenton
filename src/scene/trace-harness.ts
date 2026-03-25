@@ -1,5 +1,6 @@
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import type { ApartmentDocument } from '../domain/apartment-document';
+import { canonicalStringify, fnv1aHex } from '../utils/canonical-json';
 
 export interface RuntimeTargetIdentity {
   entityId: string;
@@ -261,7 +262,7 @@ export function buildRegressionCaseFromFuzzRun(input: {
 }
 
 export function serializeTraceRegressionCase(casePayload: TraceRegressionCase): string {
-  return `${stableStringify(casePayload, 2)}\n`;
+  return `${canonicalStringify(casePayload, 2)}\n`;
 }
 
 export function deserializeTraceRegressionCase(payload: string): TraceRegressionCase {
@@ -355,7 +356,7 @@ function cloneUnknown<T>(value: T): T {
 }
 
 export function documentDigest(document: ApartmentDocument): string {
-  return fnv1aHex(stableStringify(normalizeDocumentForDigest(document)));
+  return fnv1aHex(canonicalStringify(normalizeDocumentForDigest(document)));
 }
 
 function normalizeDocumentForDigest(document: ApartmentDocument): ApartmentDocument {
@@ -370,25 +371,6 @@ function normalizeDocumentForDigest(document: ApartmentDocument): ApartmentDocum
     recordedAtIso: '<normalized-recorded-at-iso>'
   }));
   return normalized;
-}
-
-function stableStringify(value: unknown, space = 0): string {
-  return JSON.stringify(sortKeys(value), null, space);
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => sortKeys(item));
-  }
-  if (!value || typeof value !== 'object') {
-    return value;
-  }
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const sorted = Object.create(null) as Record<string, unknown>;
-  for (const [key, nested] of entries) {
-    sorted[key] = sortKeys(nested);
-  }
-  return sorted;
 }
 
 function validateTraceEvents(events: unknown[]) {
@@ -471,13 +453,4 @@ function extractFailedSequence(error: unknown): number | undefined {
     }
   }
   return undefined;
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
 }
