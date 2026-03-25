@@ -270,7 +270,9 @@ describe('createViewerApp surface targeting', () => {
     };
 
     const { createViewerApp } = await import('../../src/app/create-viewer-app');
-    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, { traceRecorder });
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, {
+      traceRecorder: traceRecorder as never
+    });
 
     runtimeState.lastRendererDomElement?.dispatchPointerDown({ clientX: 36, clientY: 22 });
     hud.click('preview-edit');

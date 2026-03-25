@@ -6,6 +6,8 @@ export interface HudState {
   selectedEntityDetail?: string;
   previewTitle?: string;
   previewDetail?: string;
+  persistenceTitle?: string;
+  persistenceDetail?: string;
   footnote?: string;
 }
 
@@ -16,6 +18,8 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
     state.selectedEntityDetail ?? 'Click a furniture proxy or use the future selection bridge.';
   const previewTitle = state.previewTitle ?? 'No pending preview';
   const previewDetail = state.previewDetail ?? 'Planner output will appear here before commit.';
+  const persistenceTitle = state.persistenceTitle ?? 'No snapshot activity yet';
+  const persistenceDetail = state.persistenceDetail ?? 'Save to persist the current committed state.';
   const footnote =
     state.footnote ?? 'Canonical apartment document is the source of truth for edits, previews, and undo.';
 
@@ -59,6 +63,14 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
         </div>
       </section>
 
+      <section class="hud-section" aria-labelledby="hud-persistence-status">
+        <div class="hud-section-label" id="hud-persistence-status">Persistence</div>
+        <div class="hud-state" data-hud-persistence>
+          <strong data-hud-persistence-title>${escapeHtml(persistenceTitle)}</strong>
+          <span data-hud-persistence-detail>${escapeHtml(persistenceDetail)}</span>
+        </div>
+      </section>
+
       <section class="hud-actions" aria-label="Editor actions">
         <button type="button" class="hud-button hud-button--primary" data-action="preview-edit">
           Preview edit
@@ -71,6 +83,12 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
         </button>
         <button type="button" class="hud-button" data-action="redo-last">
           Redo
+        </button>
+        <button type="button" class="hud-button" data-action="save-snapshot">
+          Save snapshot
+        </button>
+        <button type="button" class="hud-button" data-action="reload-snapshot">
+          Reload snapshot
         </button>
         <button type="button" class="hud-button" data-action="clear-selection">
           Clear selection

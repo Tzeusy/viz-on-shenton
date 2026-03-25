@@ -10,6 +10,7 @@
 - Beads issue prefix for this project is `viz` (`bd config get issue_prefix`).
 - Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
 - Command validation taxonomy authority now lives in `src/domain/apartment-commands.ts` via `ApartmentCommandValidationError` + stable `CMD_VALIDATION_*` codes, stage attribution (`schema|existence|constraint|policy|commit_eligibility`), and deterministic issue sorting.
+- Snapshot persistence/recovery authority now lives in `src/app/snapshot-runtime.ts`; use its save/reload/quarantine + last-known-good contract instead of ad-hoc localStorage logic in runtime features.
 - Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
 - `src/domain/apartment-document.ts` now exposes `resolveApartmentDocumentCompatibility` as the canonical load/migration decision surface (`accepted-as-is` | `migrated` | `quarantined`); quarantine outcomes preserve optional last-known-good state, and migrated legacy snapshots carry `snapshot.migration` provenance + revision-boundary metadata.
 - In Beads Dolt server mode, `.beads/metadata.json` `dolt_database` is the shared logical DB key; reusing a name across repos couples their issue state and prefix renames.

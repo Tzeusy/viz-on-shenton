@@ -12,6 +12,13 @@ import { computeInspectionPose } from './inspection';
 import { buildApartmentScene, selectionTargetKey, type ApartmentSelectionContext } from '../scene/build-scene';
 import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
+import {
+  createLocalStorageSnapshotStorage,
+  reloadSnapshot,
+  saveSnapshot,
+  type SnapshotNotice,
+  type SnapshotStorage
+} from './snapshot-runtime';
 import { renderHud, type HudState } from '../ui/hud';
 import {
   applyStagedReviewPreview,
@@ -51,10 +58,12 @@ export function createViewerApp(
 ) {
   const traceRecorder = options.traceRecorder;
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
+  let lastKnownGoodDocument = currentDocument;
   let selectedEntityId: string | undefined;
   let selectedSurfaceId: string | undefined;
   let reviewState = createReviewFlowState();
   let previewParityFailure: PlannerUiParityFailure | null = null;
+  let snapshotNotice: SnapshotNotice | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
   let targetObjects = new Map<string, THREE.Object3D>();
@@ -66,6 +75,7 @@ export function createViewerApp(
     selectedAssetId: null,
     selectedTargetIdentity: null
   };
+  const snapshotStorage = createBrowserSnapshotStorage();
 
   const viewport = document.createElement('div');
   viewport.className = 'viewport';
@@ -160,6 +170,10 @@ export function createViewerApp(
           ? 'Preview blocked'
           : previewLabel ?? 'No pending preview',
       previewDetail: reviewState.previewError ?? describePreviewDetail(reviewState.previewCommand, currentDocument),
+      persistenceTitle: snapshotNotice?.title ?? 'No snapshot activity yet',
+      persistenceDetail: snapshotNotice
+        ? `${snapshotNotice.detail} Next step: ${describeRecoveryAction(snapshotNotice.recoveryAction)}.`
+        : 'Save to persist the current committed state and command history.',
       footnote: reviewState.previewCommand
         ? 'Preview objects are transient. Apply to commit through the deterministic command layer.'
         : previewParityFailure
@@ -175,6 +189,8 @@ export function createViewerApp(
     bindHudAction('apply-edit', applyPreviewCommand);
     bindHudAction('undo-last', undoLastCommand);
     bindHudAction('redo-last', redoLastCommand);
+    bindHudAction('save-snapshot', saveCurrentSnapshot);
+    bindHudAction('reload-snapshot', reloadCurrentSnapshot);
     bindHudAction('clear-selection', clearSelection);
     bindHudAction('recenter-camera', recenterCamera);
   }
@@ -210,6 +226,7 @@ export function createViewerApp(
       selectedEntityId: selectedEntityId ?? null,
       selectedSurfaceId: selectedSurfaceId ?? null
     });
+    snapshotNotice = null;
     clearPreviewState();
     const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId, selectedSurfaceId);
     if (previewDerivation.status === 'error') {
@@ -253,6 +270,8 @@ export function createViewerApp(
 
     const before = currentDocument;
     currentDocument = result.document;
+    lastKnownGoodDocument = currentDocument;
+    snapshotNotice = null;
     traceRecorder?.recordMutation(result.committedCommand, before, currentDocument);
     const affectedEntityId = extractAffectedEntityId(result.committedCommand);
     const affectedSurfaceId = extractAffectedSurfaceId(result.committedCommand);
@@ -278,8 +297,10 @@ export function createViewerApp(
     const result = undoCommittedReviewCommand(reviewState, currentDocument);
     if (!result.undone) return;
     currentDocument = result.document;
+    lastKnownGoodDocument = currentDocument;
     reviewState = result.state;
     previewParityFailure = null;
+    snapshotNotice = null;
     if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
       selectedEntityId = undefined;
     }
@@ -310,6 +331,8 @@ export function createViewerApp(
     }
 
     currentDocument = result.document;
+    lastKnownGoodDocument = currentDocument;
+    snapshotNotice = null;
     const affectedEntityId = extractAffectedEntityId(result.redoneCommand);
     const affectedSurfaceId = extractAffectedSurfaceId(result.redoneCommand);
     if (affectedEntityId) {
@@ -324,9 +347,57 @@ export function createViewerApp(
 
   function clearSelection() {
     traceRecorder?.recordInput('hud.clear-selection');
+    snapshotNotice = null;
     selectedEntityId = undefined;
     selectedSurfaceId = undefined;
     clearPreviewState();
+    rebuildScene();
+  }
+
+  function saveCurrentSnapshot() {
+    traceRecorder?.recordInput('hud.save-snapshot');
+    const next = saveSnapshot(
+      {
+        currentDocument,
+        lastKnownGoodDocument,
+        selectedEntityId,
+        previewCommand: reviewState.previewCommand,
+        previewError: reviewState.previewError,
+        notice: snapshotNotice
+      },
+      snapshotStorage,
+      { source: 'manual' }
+    );
+    currentDocument = next.currentDocument;
+    lastKnownGoodDocument = next.lastKnownGoodDocument;
+    selectedEntityId = next.selectedEntityId;
+    snapshotNotice = next.notice;
+    rebuildScene();
+  }
+
+  function reloadCurrentSnapshot() {
+    traceRecorder?.recordInput('hud.reload-snapshot', { selectedEntityId: selectedEntityId ?? null });
+    const next = reloadSnapshot(
+      {
+        currentDocument,
+        lastKnownGoodDocument,
+        selectedEntityId,
+        previewCommand: reviewState.previewCommand,
+        previewError: reviewState.previewError,
+        notice: snapshotNotice
+      },
+      snapshotStorage
+    );
+    currentDocument = next.currentDocument;
+    lastKnownGoodDocument = next.lastKnownGoodDocument;
+    selectedEntityId = next.selectedEntityId;
+    selectedSurfaceId = undefined;
+    reviewState = createReviewFlowState();
+    previewParityFailure = null;
+    snapshotNotice = next.notice;
+    if (snapshotNotice?.severity === 'error') {
+      traceRecorder?.recordZonePublish('runtime.persistence_error', { message: snapshotNotice.detail });
+    }
     rebuildScene();
   }
 
@@ -381,6 +452,7 @@ export function createViewerApp(
     });
     selectedEntityId = selection.entityId;
     selectedSurfaceId = selection.entityId ? undefined : selection.surfaceId;
+    snapshotNotice = null;
     clearPreviewState();
     rebuildScene();
   }
@@ -425,6 +497,35 @@ export function createViewerApp(
       renderer.dispose();
     }
   };
+}
+
+function createBrowserSnapshotStorage(): SnapshotStorage {
+  if (typeof window === 'undefined') {
+    return {
+      readSnapshot: () => null,
+      writeSnapshot: () => {
+        throw new Error('Browser snapshot storage is unavailable in this runtime.');
+      },
+      writeQuarantine: () => undefined
+    };
+  }
+
+  return createLocalStorageSnapshotStorage(window.localStorage);
+}
+
+function describeRecoveryAction(action: SnapshotNotice['recoveryAction']): string {
+  switch (action) {
+    case 'retry-save':
+      return 'Retry save';
+    case 'retry-load':
+      return 'Retry reload';
+    case 'discard-corrupt-snapshot':
+      return 'Save a fresh snapshot to replace the quarantined one';
+    case 'save-snapshot':
+      return 'Save a snapshot first';
+    default:
+      return 'Retry';
+  }
 }
 
 function derivePreviewCommand(
