@@ -28,3 +28,14 @@ This change adds a governance layer on top of the assistant capability surface. 
 - `specs/planner-context-compaction-and-budgets/spec.md` operationalizes RFC 0008 and RFC 0010 for bounded context assembly.
 - `specs/assistant-state-vocabulary-and-truthfulness/spec.md` operationalizes RFC 0009 and RFC 0008 for user-facing state language and truthfulness.
 - `specs/rfc-source-attribution-governance/spec.md` operationalizes RFC-linked OpenSpec maintenance governance across assistant-related capability specs.
+
+## Acceptance gate workflow
+
+Assistant-governance acceptance is blocked unless `npm run verify:rfc-source-attribution-governance` passes with no violations.
+
+The gate consumes:
+
+- assistant-governance spec files under `openspec/changes/rfc-assistant-governance-alignment-wave-2/specs/**/spec.md`
+- governance metadata at `openspec/changes/rfc-assistant-governance-alignment-wave-2/governance/rfc-source-attribution-gate.json`
+
+The command emits machine-readable JSON for CI/review gates and exits non-zero on governance failures.

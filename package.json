@@ -2,13 +2,17 @@
   "name": "viz-on-shenton-rig",
   "private": true,
   "version": "0.1.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "test:soak": "vitest run tests/soak",
-    "test:ci": "npm run test"
+    "test:ci": "npm run test",
+    "verify:rfc-source-attribution-governance": "NODE_OPTIONS='' node ./scripts/verify-rfc-source-attribution-governance.mjs"
   },
   "dependencies": {
     "three": "^0.179.1"

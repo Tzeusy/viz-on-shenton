@@ -1,0 +1,21 @@
+{
+  "rationaleEntries": [],
+  "traceabilityEntries": [
+    {
+      "changeId": "rfc-assistant-governance-alignment-wave-2",
+      "filePath": "openspec/changes/rfc-assistant-governance-alignment-wave-2/specs/rfc-source-attribution-governance/spec.md",
+      "requirement": "Acceptance gates require traceability proof",
+      "rfcClauses": [
+        "RFC 0008: Planner Context, Structured Plans, and Provenance Contract",
+        "RFC 0009: Intent Resolution and Conversational Response Policy",
+        "RFC 0010: Runtime Performance and Fidelity Budget"
+      ],
+      "affectedSpecs": [
+        "openspec/changes/rfc-assistant-governance-alignment-wave-2/specs/planner-context-compaction-and-budgets/spec.md",
+        "openspec/changes/rfc-assistant-governance-alignment-wave-2/specs/assistant-state-vocabulary-and-truthfulness/spec.md",
+        "openspec/changes/rfc-assistant-governance-alignment-wave-2/specs/rfc-source-attribution-governance/spec.md"
+      ]
+    }
+  ],
+  "reconciledConflicts": []
+}
