@@ -40,3 +40,13 @@ logs/
 .worktrees/parallel-agents/viz-2pnu/
 .worktrees/parallel-agents/viz-ai4s/
 .worktrees/parallel-agents/viz-z5ib.1.2/
+.worktrees/parallel-agents/viz-0yzx/
+.worktrees/parallel-agents/viz-dete/
+.worktrees/parallel-agents/viz-754u/
+.worktrees/parallel-agents/viz-ugwr/
+# bd worktree
+.worktrees/parallel-agents/viz-z5ib.5.1/
+# bd worktree
+.worktrees/parallel-agents/viz-z5ib.5.2/
+# bd worktree
+.worktrees/parallel-agents/viz-z5ib.5.3/
