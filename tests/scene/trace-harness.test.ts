@@ -5,9 +5,11 @@ import { applyApartmentCommand, type ApartmentCommand } from '../../src/domain/a
 import {
   SceneTraceRecorder,
   buildRegressionCaseFromFuzzRun,
+  captureRuntimeTargetIdentity,
   deserializeTraceRegressionCase,
   replaySceneTrace,
   serializeTraceRegressionCase,
+  validateRuntimeTargetIdentity,
   validateSceneTraceReplay
 } from '../../src/scene/trace-harness';
 
@@ -134,6 +136,50 @@ describe('trace harness', () => {
     });
 
     expect(() => deserializeTraceRegressionCase(payload)).toThrow('timing "deltaMs" must be a finite number');
+  });
+
+  it('keeps canonical target identity continuous across replay/reload snapshots', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+    const identity = captureRuntimeTargetIdentity(withEntity, 'entity-sofa-1');
+
+    expect(identity).toEqual({
+      entityId: 'entity-sofa-1',
+      anchorSpaceId: 'space-living-dining',
+      assetId: 'asset-sofa-2seat'
+    });
+    if (!identity) {
+      throw new Error('Expected to capture runtime target identity');
+    }
+    expect(validateRuntimeTargetIdentity(structuredClone(withEntity), identity)).toMatchObject({ ok: true });
+  });
+
+  it('returns explicit stale-target guidance when runtime target drifts', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+    const expectedIdentity = captureRuntimeTargetIdentity(withEntity, 'entity-sofa-1');
+    if (!expectedIdentity) {
+      throw new Error('Expected canonical identity for entity-sofa-1');
+    }
+
+    const removed = structuredClone(withEntity);
+    removed.entities = [];
+    const removedResult = validateRuntimeTargetIdentity(removed, expectedIdentity);
+    expect(removedResult.ok).toBe(false);
+    expect(removedResult.reason).toBe('target_missing');
+    expect(removedResult.message).toContain('Re-select or re-preview');
+
+    const moved = structuredClone(withEntity);
+    moved.entities[0].anchorSpaceId = 'space-bedroom-1';
+    const movedResult = validateRuntimeTargetIdentity(moved, expectedIdentity);
+    expect(movedResult.ok).toBe(false);
+    expect(movedResult.reason).toBe('anchor_space_mismatch');
+
+    const swappedAsset = structuredClone(withEntity);
+    swappedAsset.entities[0].assetId = 'asset-coffee-table-round';
+    const swappedResult = validateRuntimeTargetIdentity(swappedAsset, expectedIdentity);
+    expect(swappedResult.ok).toBe(false);
+    expect(swappedResult.reason).toBe('asset_mismatch');
   });
 });
 

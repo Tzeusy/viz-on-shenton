@@ -32,6 +32,11 @@ describe('buildApartmentScene', () => {
     expect(built.selectableObjects).toContain(sofa);
     expect(sofa?.userData.entityId).toBe('entity-sofa-1');
     expect(sofa?.userData.anchorSpaceId).toBe('space-living-dining');
+    expect(sofa?.userData.targetIdentity).toMatchObject({
+      entityId: 'entity-sofa-1',
+      anchorSpaceId: 'space-living-dining',
+      assetId: 'asset-sofa-2seat'
+    });
     expect(sofa?.position.y).toBeGreaterThan(0.2);
   });
 
@@ -46,7 +51,12 @@ describe('buildApartmentScene', () => {
     expect(built.previewObjects).toHaveLength(1);
     expect(built.previewObjects[0].userData.preview).toMatchObject({
       entityId: 'entity-sofa-1',
-      commandType: 'add_entity'
+      commandType: 'add_entity',
+      targetIdentity: {
+        entityId: 'entity-sofa-1',
+        anchorSpaceId: 'space-living-dining',
+        assetId: 'asset-sofa-2seat'
+      }
     });
   });
 
@@ -71,10 +81,49 @@ describe('buildApartmentScene', () => {
     expect(selected?.userData.selected).toBe(true);
     expect(built.selectionContext).toMatchObject({
       selectedEntityId: 'entity-sofa-1',
-      selectedAnchorSpaceId: 'space-living-dining'
+      selectedAnchorSpaceId: 'space-living-dining',
+      selectedTargetIdentity: {
+        entityId: 'entity-sofa-1',
+        anchorSpaceId: 'space-living-dining',
+        assetId: 'asset-sofa-2seat'
+      }
     });
     expect(built.previewObjects).toHaveLength(1);
+    expect(built.previewObjects[0].userData.preview.targetIdentity).toMatchObject({
+      entityId: 'entity-sofa-1',
+      anchorSpaceId: 'space-living-dining',
+      assetId: 'asset-sofa-2seat'
+    });
     expect(built.previewObjects[0].position.x).toBeCloseTo(2.36, 5);
     expect(built.previewObjects[0].position.z).toBeCloseTo(-0.03, 5);
+  });
+
+  it('keeps no-selection context null-safe when selected id is stale', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    const built = buildApartmentScene(withEntity, {
+      selectedEntityId: 'entity-missing'
+    });
+
+    expect(built.selectionContext).toEqual({
+      selectedEntityId: null,
+      selectedAnchorSpaceId: null,
+      selectedAssetId: null,
+      selectedTargetIdentity: null
+    });
+  });
+
+  it('preserves canonical target identity across rebuild/reload for the same selected entity', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    const first = buildApartmentScene(withEntity, { selectedEntityId: 'entity-sofa-1' });
+    const reloaded = buildApartmentScene(structuredClone(withEntity), { selectedEntityId: 'entity-sofa-1' });
+
+    expect(first.selectionContext.selectedTargetIdentity).toEqual(reloaded.selectionContext.selectedTargetIdentity);
+    expect(first.entityObjects.get('entity-sofa-1')?.userData.targetIdentity).toEqual(
+      reloaded.entityObjects.get('entity-sofa-1')?.userData.targetIdentity
+    );
   });
 });

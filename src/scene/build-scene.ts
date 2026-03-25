@@ -3,6 +3,7 @@ import type { ApartmentDocument, PointPx } from '../domain/apartment-document';
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { deriveApartmentGeometry, pxPointToWorld } from './apartment-geometry';
 import { createBaseMaterials } from './materials';
+import type { RuntimeTargetIdentity } from './trace-harness';
 
 export interface ApartmentSceneBuildOptions {
   selectedEntityId?: string;
@@ -13,6 +14,7 @@ export interface ApartmentSelectionContext {
   selectedEntityId: string | null;
   selectedAnchorSpaceId: string | null;
   selectedAssetId: string | null;
+  selectedTargetIdentity: RuntimeTargetIdentity | null;
 }
 
 function toShape(points: PointPx[], geometry: ReturnType<typeof deriveApartmentGeometry>): THREE.Shape {
@@ -110,6 +112,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
       entityId: entity.id,
       anchorSpaceId: entity.anchorSpaceId,
       assetId: entity.assetId,
+      targetIdentity: toRuntimeTargetIdentity(entity),
       selected: entity.id === options.selectedEntityId
     };
     entityObjects.set(entity.id, mesh);
@@ -139,8 +142,17 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
     selectionContext: {
       selectedEntityId: selectedEntity?.id ?? null,
       selectedAnchorSpaceId: selectedEntity?.anchorSpaceId ?? null,
-      selectedAssetId: selectedEntity?.assetId ?? null
+      selectedAssetId: selectedEntity?.assetId ?? null,
+      selectedTargetIdentity: selectedEntity ? toRuntimeTargetIdentity(selectedEntity) : null
     } satisfies ApartmentSelectionContext
+  };
+}
+
+function toRuntimeTargetIdentity(entity: Pick<ApartmentDocument['entities'][number], 'id' | 'anchorSpaceId' | 'assetId'>): RuntimeTargetIdentity {
+  return {
+    entityId: entity.id,
+    anchorSpaceId: entity.anchorSpaceId,
+    assetId: entity.assetId
   };
 }
 
@@ -186,7 +198,8 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
     mesh.userData = {
       preview: {
         entityId: existing.id,
-        commandType: command.type
+        commandType: command.type,
+        targetIdentity: toRuntimeTargetIdentity(existing)
       }
     };
     return mesh;
@@ -204,7 +217,15 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
   mesh.userData = {
     preview: {
       entityId: previewEntity.id,
-      commandType: command.type
+      commandType: command.type,
+      targetIdentity:
+        command.type === 'add_entity'
+          ? {
+              entityId: command.entity.id,
+              anchorSpaceId: command.entity.anchorSpaceId,
+              assetId: command.entity.assetId
+            }
+          : toRuntimeTargetIdentity(previewEntity)
     }
   };
   return mesh;

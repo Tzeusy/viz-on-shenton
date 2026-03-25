@@ -3,7 +3,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
-import type { SceneTraceRecorder } from '../scene/trace-harness';
+import {
+  captureRuntimeTargetIdentity,
+  documentDigest,
+  validateRuntimeTargetIdentity,
+  type RuntimeTargetIdentity,
+  type SceneTraceRecorder
+} from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
 import { renderHud, type HudState } from '../ui/hud';
 
@@ -25,13 +31,16 @@ export function createViewerApp(
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
   let selectedEntityId: string | undefined;
   let previewCommand: ApartmentCommand | undefined;
+  let previewBaseDigest: string | undefined;
+  let previewTargetIdentity: RuntimeTargetIdentity | undefined;
   let previewError: string | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
   let selectionContext: ApartmentSelectionContext = {
     selectedEntityId: null,
     selectedAnchorSpaceId: null,
-    selectedAssetId: null
+    selectedAssetId: null,
+    selectedTargetIdentity: null
   };
 
   const viewport = document.createElement('div');
@@ -63,6 +72,12 @@ export function createViewerApp(
   const pointer = new THREE.Vector2();
 
   function rebuildScene() {
+    if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
+      recoverStaleTarget({
+        message: `Selected target ${selectedEntityId} is no longer available. Re-select an object before staging another preview.`,
+        staleEntityId: selectedEntityId
+      });
+    }
     disconnectScene(currentScene);
     const built = buildApartmentScene(currentDocument, {
       selectedEntityId,
@@ -106,18 +121,56 @@ export function createViewerApp(
     bindHudAction('recenter-camera', recenterCamera);
   }
 
+  function recoverStaleTarget(input: { message: string; staleEntityId?: string; reason?: string }) {
+    if (input.staleEntityId && selectedEntityId === input.staleEntityId) {
+      selectedEntityId = undefined;
+    }
+    clearPreviewState();
+    previewError = input.message;
+    traceRecorder?.recordZonePublish('runtime.stale_target_recovery', {
+      reason: input.reason ?? 'target_identity_mismatch',
+      staleEntityId: input.staleEntityId ?? null,
+      message: input.message
+    });
+  }
+
   function bindHudAction(action: string, handler: () => void) {
     hud.querySelector<HTMLElement>(`[data-action="${action}"]`)?.addEventListener('click', handler);
   }
 
+  function clearPreviewState() {
+    previewCommand = undefined;
+    previewBaseDigest = undefined;
+    previewTargetIdentity = undefined;
+    previewError = null;
+  }
+
   function stagePreviewCommand() {
     traceRecorder?.recordInput('hud.preview-edit', { selectedEntityId: selectedEntityId ?? null });
-    previewError = null;
+    clearPreviewState();
     previewCommand = derivePreviewCommand(currentDocument, selectedEntityId);
     if (!previewCommand) {
       previewError = selectedEntityId
         ? 'No safe deterministic preview was found for the current selection.'
         : 'No safe deterministic add preview was found for the current apartment state.';
+      rebuildScene();
+      return;
+    }
+
+    const targetEntityId = extractTargetEntityId(previewCommand);
+    if (targetEntityId) {
+      const targetIdentity = captureRuntimeTargetIdentity(currentDocument, targetEntityId);
+      if (!targetIdentity) {
+        recoverStaleTarget({
+          message: `Target ${targetEntityId} was removed before preview staging. Re-select and try again.`,
+          staleEntityId: targetEntityId,
+          reason: 'target_missing'
+        });
+        rebuildScene();
+        return;
+      }
+      previewTargetIdentity = targetIdentity;
+      previewBaseDigest = documentDigest(currentDocument);
     }
     rebuildScene();
   }
@@ -128,12 +181,32 @@ export function createViewerApp(
       selectedEntityId: selectedEntityId ?? null
     });
     if (!previewCommand) return;
+    if (previewTargetIdentity) {
+      const continuity = validateRuntimeTargetIdentity(currentDocument, previewTargetIdentity);
+      if (!continuity.ok) {
+        recoverStaleTarget({
+          message: continuity.message ?? 'Target identity changed after preview. Re-select or regenerate preview before applying.',
+          staleEntityId: previewTargetIdentity.entityId,
+          reason: continuity.reason
+        });
+        rebuildScene();
+        return;
+      }
+      if (previewBaseDigest && documentDigest(currentDocument) !== previewBaseDigest) {
+        recoverStaleTarget({
+          message: 'Committed state changed since preview staging. Re-preview before applying to avoid stale targeting.',
+          staleEntityId: previewTargetIdentity.entityId,
+          reason: 'revision_mismatch'
+        });
+        rebuildScene();
+        return;
+      }
+    }
     const before = currentDocument;
     currentDocument = applyApartmentCommand(currentDocument, previewCommand);
     traceRecorder?.recordMutation(previewCommand, before, currentDocument);
     selectedEntityId = extractAffectedEntityId(previewCommand) ?? selectedEntityId;
-    previewCommand = undefined;
-    previewError = null;
+    clearPreviewState();
     rebuildScene();
   }
 
@@ -147,8 +220,7 @@ export function createViewerApp(
       return;
     }
     currentDocument = undoLastApartmentCommand(currentDocument);
-    previewCommand = undefined;
-    previewError = null;
+    clearPreviewState();
     if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
       selectedEntityId = undefined;
     }
@@ -158,8 +230,7 @@ export function createViewerApp(
   function clearSelection() {
     traceRecorder?.recordInput('hud.clear-selection');
     selectedEntityId = undefined;
-    previewCommand = undefined;
-    previewError = null;
+    clearPreviewState();
     rebuildScene();
   }
 
@@ -191,8 +262,7 @@ export function createViewerApp(
       selectedEntityId: entityId ?? null
     });
     selectedEntityId = entityId;
-    previewCommand = undefined;
-    previewError = null;
+    clearPreviewState();
     rebuildScene();
   }
 
@@ -364,6 +434,21 @@ function extractAffectedEntityId(command: ApartmentCommand) {
   }
 }
 
+function extractTargetEntityId(command: ApartmentCommand) {
+  switch (command.type) {
+    case 'add_entity':
+      return undefined;
+    case 'update_entity_transform':
+    case 'update_entity_material':
+    case 'remove_entity':
+      return command.entityId;
+    default: {
+      const exhaustive: never = command;
+      return (exhaustive as { entityId?: string }).entityId;
+    }
+  }
+}
+
 function describeEntityTitle(document: ApartmentDocument, entity: ApartmentEntity): string {
   const assetName = document.assetCatalog?.find((asset) => asset.id === entity.assetId)?.name ?? entity.assetId;
   return assetName;
@@ -414,6 +499,10 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
 function findEntityId(object: THREE.Object3D): string | undefined {
   let current: THREE.Object3D | null = object;
   while (current) {
+    const targetIdentityEntityId = current.userData.targetIdentity?.entityId;
+    if (typeof targetIdentityEntityId === 'string') {
+      return targetIdentityEntityId;
+    }
     if (typeof current.userData.entityId === 'string') {
       return current.userData.entityId as string;
     }

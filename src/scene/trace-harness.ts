@@ -1,6 +1,24 @@
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import type { ApartmentDocument } from '../domain/apartment-document';
 
+export interface RuntimeTargetIdentity {
+  entityId: string;
+  anchorSpaceId: string;
+  assetId: string;
+}
+
+export type RuntimeTargetIdentityDriftReason =
+  | 'target_missing'
+  | 'anchor_space_mismatch'
+  | 'asset_mismatch';
+
+export interface RuntimeTargetIdentityValidation {
+  ok: boolean;
+  reason?: RuntimeTargetIdentityDriftReason;
+  message?: string;
+  currentIdentity?: RuntimeTargetIdentity;
+}
+
 export interface SceneTraceClock {
   nowMs(): number;
 }
@@ -282,6 +300,51 @@ export function deserializeTraceRegressionCase(payload: string): TraceRegression
   }
 
   return parsed as TraceRegressionCase;
+}
+
+export function captureRuntimeTargetIdentity(
+  document: ApartmentDocument,
+  entityId: string
+): RuntimeTargetIdentity | null {
+  const entity = document.entities.find((item) => item.id === entityId);
+  if (!entity) return null;
+  return {
+    entityId: entity.id,
+    anchorSpaceId: entity.anchorSpaceId,
+    assetId: entity.assetId
+  };
+}
+
+export function validateRuntimeTargetIdentity(
+  document: ApartmentDocument,
+  expectedIdentity: RuntimeTargetIdentity
+): RuntimeTargetIdentityValidation {
+  const currentIdentity = captureRuntimeTargetIdentity(document, expectedIdentity.entityId);
+  if (!currentIdentity) {
+    return {
+      ok: false,
+      reason: 'target_missing',
+      message: `Target ${expectedIdentity.entityId} no longer exists in committed state. Re-select or re-preview before applying.`,
+      currentIdentity: undefined
+    };
+  }
+  if (currentIdentity.anchorSpaceId !== expectedIdentity.anchorSpaceId) {
+    return {
+      ok: false,
+      reason: 'anchor_space_mismatch',
+      message: `Target ${expectedIdentity.entityId} moved between spaces. Re-select or regenerate preview before applying.`,
+      currentIdentity
+    };
+  }
+  if (currentIdentity.assetId !== expectedIdentity.assetId) {
+    return {
+      ok: false,
+      reason: 'asset_mismatch',
+      message: `Target ${expectedIdentity.entityId} changed asset identity. Re-select or regenerate preview before applying.`,
+      currentIdentity
+    };
+  }
+  return { ok: true, currentIdentity };
 }
 
 function cloneUnknown<T>(value: T): T {
