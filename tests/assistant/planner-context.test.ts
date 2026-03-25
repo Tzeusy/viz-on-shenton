@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PLANNER_CONTEXT_MANDATORY_ANCHORS,
+  assertPlannerContextBudgetPolicyGovernance,
+  evaluatePlannerContextBudgetPolicyGovernance,
   PLANNER_CONTEXT_BUDGET_POLICY,
   PLANNER_CONTEXT_BUDGET_POLICY_VERSION,
   compactPlannerContext,
@@ -141,5 +144,153 @@ describe('planner context compaction policy', () => {
     expect(typeof result.metadata.estimatedTokens).toBe('number');
     expect(Array.isArray(result.metadata.retainedSections)).toBe(true);
     expect(Array.isArray(result.metadata.removedFields)).toBe(true);
+  });
+});
+
+describe('planner context budget policy governance', () => {
+  it('does not block when policy thresholds and mandatory anchors are unchanged', () => {
+    const report = evaluatePlannerContextBudgetPolicyGovernance({
+      baselinePolicy: PLANNER_CONTEXT_BUDGET_POLICY,
+      candidatePolicy: {
+        version: PLANNER_CONTEXT_BUDGET_POLICY.version,
+        tiers: {
+          small: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.small },
+          standard: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.standard },
+          heavy: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.heavy }
+        }
+      },
+      baselineMandatoryAnchors: PLANNER_CONTEXT_MANDATORY_ANCHORS,
+      candidateMandatoryAnchors: [...PLANNER_CONTEXT_MANDATORY_ANCHORS]
+    });
+
+    expect(report.blocking).toBe(false);
+    expect(report.policyChanged).toBe(false);
+    expect(report.violations).toEqual([]);
+  });
+
+  it('fails when thresholds change without version and compatibility evidence', () => {
+    const report = evaluatePlannerContextBudgetPolicyGovernance({
+      baselinePolicy: PLANNER_CONTEXT_BUDGET_POLICY,
+      candidatePolicy: {
+        version: PLANNER_CONTEXT_BUDGET_POLICY.version,
+        tiers: {
+          small: {
+            ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.small,
+            tokenTarget: PLANNER_CONTEXT_BUDGET_POLICY.tiers.small.tokenTarget - 40
+          },
+          standard: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.standard },
+          heavy: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.heavy }
+        }
+      },
+      baselineMandatoryAnchors: PLANNER_CONTEXT_MANDATORY_ANCHORS,
+      candidateMandatoryAnchors: [...PLANNER_CONTEXT_MANDATORY_ANCHORS]
+    });
+
+    expect(report.policyChanged).toBe(true);
+    expect(report.thresholdDiffs).toContain('tiers.small.tokenTarget:280->240');
+    expect(report.violations.map((item) => item.code)).toContain(
+      'POLICY_CHANGE_WITHOUT_VERSION_BUMP'
+    );
+    expect(report.violations.map((item) => item.code)).toContain(
+      'POLICY_CHANGE_MISSING_COMPATIBILITY_EVIDENCE'
+    );
+    expect(report.blocking).toBe(true);
+  });
+
+  it('fails when mandatory anchors change but rationale evidence is missing', () => {
+    const report = evaluatePlannerContextBudgetPolicyGovernance({
+      baselinePolicy: PLANNER_CONTEXT_BUDGET_POLICY,
+      candidatePolicy: {
+        version: 'planner-context-budget/v2',
+        tiers: {
+          small: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.small },
+          standard: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.standard },
+          heavy: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.heavy }
+        }
+      },
+      baselineMandatoryAnchors: PLANNER_CONTEXT_MANDATORY_ANCHORS,
+      candidateMandatoryAnchors: [
+        'requestId',
+        'snapshotRevisionRef',
+        'selectedTargetIds'
+      ],
+      compatibilityEvidence: {
+        policyVersion: 'planner-context-budget/v2',
+        rationale: '',
+        compatibilityAssessment: 'breaking'
+      }
+    });
+
+    expect(report.mandatoryAnchorDiffs).toEqual([
+      'anchors.removed.activeConstraints'
+    ]);
+    expect(report.violations.map((item) => item.code)).toContain(
+      'POLICY_CHANGE_MISSING_RATIONALE'
+    );
+    expect(report.blocking).toBe(true);
+  });
+
+  it('fails when compatibility evidence policyVersion mismatches candidate version', () => {
+    const report = evaluatePlannerContextBudgetPolicyGovernance({
+      baselinePolicy: PLANNER_CONTEXT_BUDGET_POLICY,
+      candidatePolicy: {
+        version: 'planner-context-budget/v2',
+        tiers: {
+          small: {
+            ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.small,
+            tokenTarget: PLANNER_CONTEXT_BUDGET_POLICY.tiers.small.tokenTarget - 10
+          },
+          standard: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.standard },
+          heavy: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.heavy }
+        }
+      },
+      baselineMandatoryAnchors: PLANNER_CONTEXT_MANDATORY_ANCHORS,
+      candidateMandatoryAnchors: [...PLANNER_CONTEXT_MANDATORY_ANCHORS],
+      compatibilityEvidence: {
+        policyVersion: 'planner-context-budget/v1',
+        rationale: 'Example mismatch to assert governance enforcement.',
+        compatibilityAssessment: 'backward-compatible'
+      }
+    });
+
+    expect(report.violations.map((item) => item.code)).toContain(
+      'POLICY_CHANGE_EVIDENCE_VERSION_MISMATCH'
+    );
+    expect(report.blocking).toBe(true);
+  });
+
+  it('passes governed policy changes with versioned compatibility rationale evidence', () => {
+    const report = evaluatePlannerContextBudgetPolicyGovernance({
+      baselinePolicy: PLANNER_CONTEXT_BUDGET_POLICY,
+      candidatePolicy: {
+        version: 'planner-context-budget/v2',
+        tiers: {
+          small: {
+            ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.small,
+            tokenTarget: PLANNER_CONTEXT_BUDGET_POLICY.tiers.small.tokenTarget - 20
+          },
+          standard: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.standard },
+          heavy: { ...PLANNER_CONTEXT_BUDGET_POLICY.tiers.heavy }
+        }
+      },
+      baselineMandatoryAnchors: PLANNER_CONTEXT_MANDATORY_ANCHORS,
+      candidateMandatoryAnchors: [
+        ...PLANNER_CONTEXT_MANDATORY_ANCHORS
+      ],
+      compatibilityEvidence: {
+        policyVersion: 'planner-context-budget/v2',
+        rationale:
+          'Reduced small-tier token budget after compaction telemetry review; preserved mandatory anchors and fallback behavior.',
+        compatibilityAssessment: 'backward-compatible'
+      }
+    });
+
+    expect(report.policyChanged).toBe(true);
+    expect(report.violations).toEqual([]);
+    expect(report.blocking).toBe(false);
+  });
+
+  it('asserts shipped policy snapshot remains governed in verification path', () => {
+    expect(() => assertPlannerContextBudgetPolicyGovernance()).not.toThrow();
   });
 });
