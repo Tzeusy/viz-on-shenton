@@ -758,18 +758,21 @@ function nextEntityId(document: ApartmentDocument, stem: string): string {
   return `entity-${stem}-${suffix}`;
 }
 
-function extractAffectedEntityId(command: ApartmentCommand) {
+function extractAffectedEntityId(command: ApartmentCommand): string | undefined {
   switch (command.type) {
     case 'add_entity':
       return command.entity.id;
     case 'update_entity_transform':
-    case 'update_entity_material':
     case 'replace_entity_asset':
+    case 'update_entity_material':
     case 'remove_entity':
       return command.entityId;
     case 'update_surface_material':
-    case 'batch_apply':
       return undefined;
+    case 'batch_apply': {
+      const last = command.commands[command.commands.length - 1];
+      return last ? extractAffectedEntityId(last) : undefined;
+    }
     default: {
       const exhaustive: never = command;
       return (exhaustive as { entityId?: string }).entityId;
@@ -802,12 +805,12 @@ function describeCommand(command: ApartmentCommand, document: ApartmentDocument)
   switch (command.type) {
     case 'add_entity':
       return `Preview add ${describeEntityTitle(document, command.entity)}`;
+    case 'replace_entity_asset':
+      return 'Preview asset replacement';
     case 'update_entity_material':
       return 'Preview material change';
     case 'update_entity_transform':
       return 'Preview transform change';
-    case 'replace_entity_asset':
-      return 'Preview asset replacement';
     case 'update_surface_material':
       return 'Preview surface finish change';
     case 'remove_entity':
