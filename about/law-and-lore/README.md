@@ -14,11 +14,12 @@ Design contracts for **HOW** the system works.
 8. [RFC 0008](./rfcs/0008-planner-context-structured-plans-and-provenance-contract.md): planner I/O envelope, structured plans, and provenance.
 9. [RFC 0009](./rfcs/0009-intent-resolution-and-conversational-response-policy.md): intent resolution and conversational truthfulness policy.
 10. [RFC 0010](./rfcs/0010-runtime-performance-and-fidelity-budget.md): v1 runtime performance and fidelity budgets.
+11. [RFC 0011](./rfcs/0011-catalog-lifecycle-and-substitution-safety-contract.md): catalog lifecycle, retirement, substitution safety, and snapshot compatibility.
 
 ## Current status
 
 - RFC 0001 and RFC 0002 are accepted anchor RFCs.
-- RFC 0003 through RFC 0010 are draft subsystem RFCs that expand v1 contract coverage.
+- RFC 0003 through RFC 0011 are draft subsystem RFCs that expand v1 contract coverage.
 
 ## Load-bearing contracts
 
@@ -27,5 +28,6 @@ Design contracts for **HOW** the system works.
 - Runtime is projection and selection bridge, not state authority.
 - Review and approval state must remain distinct from committed state.
 - Snapshot/reload/undo/redo behavior must preserve deterministic state recovery.
+- Catalog lifecycle changes must preserve replay resolvability and never silently substitute committed design state.
 - Planner and assistant behavior must remain bounded, reviewable, and truthful.
 - Performance and fidelity must stay within explicit v1 budgets.

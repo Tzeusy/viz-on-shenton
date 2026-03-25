@@ -19,3 +19,7 @@ Use this skill when the task is about requirements, acceptance criteria, or sequ
 8. `openspec/changes/rfc-driven-contract-expansion-wave-1/proposal.md`
 9. `openspec/changes/rfc-driven-contract-expansion-wave-1/design.md`
 10. `openspec/changes/rfc-driven-contract-expansion-wave-1/tasks.md`
+11. `openspec/changes/rfc-command-runtime-alignment-wave-2/proposal.md`
+12. `openspec/changes/rfc-review-persistence-alignment-wave-2/proposal.md`
+13. `openspec/changes/rfc-assistant-governance-alignment-wave-2/proposal.md`
+14. `openspec/changes/rfc-library-lifecycle-alignment-wave-3/proposal.md`

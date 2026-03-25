@@ -12,6 +12,7 @@
 - Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
 - In Beads Dolt server mode, `.beads/metadata.json` `dolt_database` is the shared logical DB key; reusing a name across repos couples their issue state and prefix renames.
 - Local pillar skills under `.codex/skills/*/SKILL.md` must include YAML frontmatter (`---`, `name`, `description`) or the loader skips them.
+- Catalog lifecycle/replay/substitution authority is RFC `0011`; OpenSpec operationalization is `openspec/changes/rfc-library-lifecycle-alignment-wave-3/`.
 - In this worktree layout, `gh pr merge` may fail with `fatal: 'main' is already checked out` because the main checkout owns `main`; use GitHub API merge (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge`) from the worker when that happens.
 - Law-and-lore coverage now extends through RFC 0010 (`0003`-`0010` are draft subsystem contracts); use `about/law-and-lore/README.md` as the authoritative index/read order before editing or adding new RFCs.
 - OpenSpec expansion change `rfc-driven-contract-expansion-wave-1` carries the RFC 0003-0010 contract deepening layer; extend that change (or follow-up waves) rather than re-embedding subsystem rules only in umbrella RFC 0001/0002 references.

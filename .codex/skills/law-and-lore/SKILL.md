@@ -20,3 +20,4 @@ Use this skill when the task is about technical contracts, mutation boundaries, 
 9. `about/law-and-lore/rfcs/0008-planner-context-structured-plans-and-provenance-contract.md`
 10. `about/law-and-lore/rfcs/0009-intent-resolution-and-conversational-response-policy.md`
 11. `about/law-and-lore/rfcs/0010-runtime-performance-and-fidelity-budget.md`
+12. `about/law-and-lore/rfcs/0011-catalog-lifecycle-and-substitution-safety-contract.md`
