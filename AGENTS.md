@@ -10,6 +10,11 @@
 - Beads issue prefix for this project is `viz` (`bd config get issue_prefix`).
 - Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
 - Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
+- In Beads Dolt server mode, `.beads/metadata.json` `dolt_database` is the shared logical DB key; reusing a name across repos couples their issue state and prefix renames.
+- Local pillar skills under `.codex/skills/*/SKILL.md` must include YAML frontmatter (`---`, `name`, `description`) or the loader skips them.
+- In this worktree layout, `gh pr merge` may fail with `fatal: 'main' is already checked out` because the main checkout owns `main`; use GitHub API merge (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge`) from the worker when that happens.
+- Law-and-lore coverage now extends through RFC 0010 (`0003`-`0010` are draft subsystem contracts); use `about/law-and-lore/README.md` as the authoritative index/read order before editing or adding new RFCs.
+- OpenSpec expansion change `rfc-driven-contract-expansion-wave-1` carries the RFC 0003-0010 contract deepening layer; extend that change (or follow-up waves) rather than re-embedding subsystem rules only in umbrella RFC 0001/0002 references.
 
 <!-- BEGIN BEADS INTEGRATION -->
 ## Issue Tracking with bd (beads)
@@ -123,3 +128,66 @@ For more details, see README.md and docs/QUICKSTART.md.
 - If push fails, resolve and retry until it succeeds
 
 <!-- END BEADS INTEGRATION -->
+
+<!-- bv-agent-instructions-v1 -->
+
+---
+
+## Beads Workflow Integration
+
+This project uses [beads_viewer](https://github.com/Dicklesworthstone/beads_viewer) for issue tracking. Issues are stored in `.beads/` and tracked in git.
+
+### Essential Commands
+
+```bash
+# View issues (launches TUI - avoid in automated sessions)
+bv
+
+# CLI commands for agents (use these instead)
+bd ready              # Show issues ready to work (no blockers)
+bd list --status=open # All open issues
+bd show <id>          # Full issue details with dependencies
+bd create --title="..." --type=task --priority=2
+bd update <id> --status=in_progress
+bd close <id> --reason="Completed"
+bd close <id1> <id2>  # Close multiple issues at once
+bd sync               # Commit and push changes
+```
+
+### Workflow Pattern
+
+1. **Start**: Run `bd ready` to find actionable work
+2. **Claim**: Use `bd update <id> --status=in_progress`
+3. **Work**: Implement the task
+4. **Complete**: Use `bd close <id>`
+5. **Sync**: Always run `bd sync` at session end
+
+### Key Concepts
+
+- **Dependencies**: Issues can block other issues. `bd ready` shows only unblocked work.
+- **Priority**: P0=critical, P1=high, P2=medium, P3=low, P4=backlog (use numbers, not words)
+- **Types**: task, bug, feature, epic, question, docs
+- **Blocking**: `bd dep add <issue> <depends-on>` to add dependencies
+
+### Session Protocol
+
+**Before ending any session, run this checklist:**
+
+```bash
+git status              # Check what changed
+git add <files>         # Stage code changes
+bd sync                 # Commit beads changes
+git commit -m "..."     # Commit code
+bd sync                 # Commit any new beads changes
+git push                # Push to remote
+```
+
+### Best Practices
+
+- Check `bd ready` at session start to find available work
+- Update status as you work (in_progress → closed)
+- Create new issues with `bd create` when you discover tasks
+- Use descriptive titles and set appropriate priority/type
+- Always `bd sync` before ending session
+
+<!-- end-bv-agent-instructions -->

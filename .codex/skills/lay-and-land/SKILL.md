@@ -1,3 +1,8 @@
+---
+name: lay-and-land
+description: Use when the task is about system boundaries, runtime data flow, deployment topology, or component integration shape.
+---
+
 # lay-and-land
 
 Use this skill when the task is about system boundaries, data flow, runtime roles, or deployment shape.

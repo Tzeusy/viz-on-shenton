@@ -1,3 +1,8 @@
+---
+name: heart-and-soul
+description: Use when the task is about product thesis, scope boundaries, non-goals, doctrine principles, or non-negotiable rules.
+---
+
 # heart-and-soul
 
 Use this skill when the task is about product thesis, scope boundaries, principles, or non-goals.

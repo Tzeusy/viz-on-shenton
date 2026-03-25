@@ -16,3 +16,27 @@ logs/
 .worktrees/parallel-agents/rig-9yfh/
 .worktrees/parallel-agents/rig-hbve/
 .worktrees/parallel-agents/rig-9r0i/
+.worktrees/parallel-agents/viz-h3o9/
+.worktrees/parallel-agents/viz-qo0h/
+.worktrees/parallel-agents/viz-q7ei/
+.worktrees/parallel-agents/viz-z5ib.1.1/
+.worktrees/parallel-agents/viz-1hrv/
+
+# bv (beads viewer) local config and caches
+.bv/
+.worktrees/parallel-agents/viz-ywdv/
+.worktrees/parallel-agents/viz-9yfh/
+.worktrees/parallel-agents/viz-hbve/
+.worktrees/parallel-agents/viz-mop4/
+.worktrees/parallel-agents/viz-7lew/
+.worktrees/parallel-agents/viz-j8ew/
+.worktrees/parallel-agents/viz-mxku/
+.worktrees/parallel-agents/viz-sq4w/
+.worktrees/parallel-agents/viz-qk2u/
+.worktrees/parallel-agents/viz-a2e5/
+.worktrees/parallel-agents/viz-3ksv/
+.worktrees/parallel-agents/viz-qbea/
+.worktrees/parallel-agents/viz-x4y0/
+.worktrees/parallel-agents/viz-2pnu/
+# bd worktree
+.worktrees/parallel-agents/viz-ai4s/
