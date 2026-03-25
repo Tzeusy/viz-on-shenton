@@ -69,6 +69,9 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
         <button type="button" class="hud-button" data-action="undo-last">
           Undo
         </button>
+        <button type="button" class="hud-button" data-action="redo-last">
+          Redo
+        </button>
         <button type="button" class="hud-button" data-action="clear-selection">
           Clear selection
         </button>

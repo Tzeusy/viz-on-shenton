@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
-import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
-import { capturePreviewApplyGuard, validatePreviewApplyGuard, type PreviewApplyGuard } from './preview-apply-guard';
+import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import {
   defaultCatalogPolicySnapshot,
   evaluatePlannerUiCatalogParity,
@@ -12,6 +11,14 @@ import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/bu
 import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
 import { renderHud, type HudState } from '../ui/hud';
+import {
+  applyStagedReviewPreview,
+  clearReviewPreview,
+  createReviewFlowState,
+  redoCommittedReviewCommand,
+  stageReviewPreview,
+  undoCommittedReviewCommand
+} from './review-flow';
 
 const DEFAULT_CAMERA_POSITION = new THREE.Vector3(0, 5.4, 6.5);
 const DEFAULT_CONTROL_TARGET = new THREE.Vector3(0, 0.6, 0);
@@ -43,10 +50,8 @@ export function createViewerApp(
   const traceRecorder = options.traceRecorder;
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
   let selectedEntityId: string | undefined;
-  let previewCommand: ApartmentCommand | undefined;
-  let previewApplyGuard: PreviewApplyGuard | undefined;
+  let reviewState = createReviewFlowState();
   let previewParityFailure: PlannerUiParityFailure | null = null;
-  let previewError: string | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
   let selectionContext: ApartmentSelectionContext = {
@@ -94,14 +99,14 @@ export function createViewerApp(
     disconnectScene(currentScene);
     const built = buildApartmentScene(currentDocument, {
       selectedEntityId,
-      previewCommand
+      previewCommand: reviewState.previewCommand
     });
     currentScene = built.scene;
     selectableObjects = built.selectableObjects;
     selectionContext = built.selectionContext;
     traceRecorder?.recordZonePublish('runtime.selection_context', selectionContext);
-    if (previewError) {
-      traceRecorder?.recordZonePublish('runtime.preview_error', { message: previewError });
+    if (reviewState.previewError) {
+      traceRecorder?.recordZonePublish('runtime.preview_error', { message: reviewState.previewError });
     }
     renderHudState();
   }
@@ -110,20 +115,26 @@ export function createViewerApp(
     const selectedEntity = selectionContext.selectedEntityId
       ? currentDocument.entities.find((entity) => entity.id === selectionContext.selectedEntityId) ?? null
       : null;
-    const previewLabel = previewCommand ? describeCommand(previewCommand, currentDocument) : null;
+    const previewLabel = reviewState.previewCommand ? describeCommand(reviewState.previewCommand, currentDocument) : null;
 
     const hudState: HudState = {
-      activeModeLabel: previewParityFailure ? 'Parity mismatch (non-commit)' : previewCommand ? 'Preview staged' : 'Editor ready',
+      activeModeLabel: previewParityFailure ? 'Parity mismatch (non-commit)' : reviewState.previewCommand ? 'Preview staged' : 'Editor ready',
       selectedEntityName: selectedEntity ? describeEntityTitle(currentDocument, selectedEntity) : 'Nothing selected',
       selectedEntityDetail: selectedEntity
         ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
         : 'Click a furniture proxy in the viewport to target future edits.',
-      previewTitle: previewParityFailure ? 'Parity mismatch (non-commit)' : previewError ? 'Preview blocked' : previewLabel ?? 'No pending preview',
-      previewDetail: previewError ?? describePreviewDetail(previewCommand, currentDocument),
-      footnote: previewCommand
+      previewTitle: previewParityFailure
+        ? 'Parity mismatch (non-commit)'
+        : reviewState.previewError
+          ? 'Preview blocked'
+          : previewLabel ?? 'No pending preview',
+      previewDetail: reviewState.previewError ?? describePreviewDetail(reviewState.previewCommand, currentDocument),
+      footnote: reviewState.previewCommand
         ? 'Preview objects are transient. Apply to commit through the deterministic command layer.'
         : previewParityFailure
           ? 'No changes were committed because planner/UI catalog policy parity failed for this request cycle.'
+          : reviewState.redoStack.length > 0
+            ? 'Redo is available until a new commit diverges from the undone branch.'
           : 'Every runtime edit path is intended to flow through canonical document commands.'
     };
 
@@ -132,6 +143,7 @@ export function createViewerApp(
     bindHudAction('preview-edit', stagePreviewCommand);
     bindHudAction('apply-edit', applyPreviewCommand);
     bindHudAction('undo-last', undoLastCommand);
+    bindHudAction('redo-last', redoLastCommand);
     bindHudAction('clear-selection', clearSelection);
     bindHudAction('recenter-camera', recenterCamera);
   }
@@ -141,7 +153,7 @@ export function createViewerApp(
       selectedEntityId = undefined;
     }
     clearPreviewState();
-    previewError = input.message;
+    reviewState = { ...reviewState, previewError: input.message };
     traceRecorder?.recordZonePublish('runtime.stale_target_recovery', {
       reason: input.reason ?? 'target_identity_mismatch',
       staleEntityId: input.staleEntityId ?? null,
@@ -154,10 +166,8 @@ export function createViewerApp(
   }
 
   function clearPreviewState() {
-    previewCommand = undefined;
-    previewApplyGuard = undefined;
+    reviewState = clearReviewPreview(reviewState);
     previewParityFailure = null;
-    previewError = null;
   }
 
   function stagePreviewCommand() {
@@ -165,7 +175,7 @@ export function createViewerApp(
     clearPreviewState();
     const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId);
     if (previewDerivation.status === 'error') {
-      previewError = previewDerivation.errorMessage;
+      reviewState = stageReviewPreview(reviewState, currentDocument, undefined, previewDerivation.errorMessage);
       if (previewDerivation.staleContext) {
         selectedEntityId = undefined;
       }
@@ -180,37 +190,31 @@ export function createViewerApp(
       rebuildScene();
       return;
     }
-    previewCommand = previewDerivation.command;
-    previewApplyGuard = capturePreviewApplyGuard(currentDocument, previewCommand);
-
+    reviewState = stageReviewPreview(reviewState, currentDocument, previewDerivation.command);
     rebuildScene();
   }
 
   function applyPreviewCommand() {
+    const hadPreview = Boolean(reviewState.previewCommand);
     traceRecorder?.recordInput('hud.apply-edit', {
-      hasPreviewCommand: Boolean(previewCommand),
+      hasPreviewCommand: hadPreview,
       hasParityFailure: Boolean(previewParityFailure),
       selectedEntityId: selectedEntityId ?? null
     });
     if (previewParityFailure) return;
-    if (!previewCommand) return;
-    if (!previewApplyGuard) {
-      previewError = 'Preview is stale because apply metadata is missing. Regenerate preview before apply.';
+    if (!hadPreview) return;
+    const result = applyStagedReviewPreview(reviewState, currentDocument);
+    reviewState = result.state;
+    previewParityFailure = null;
+    if (!result.committedCommand) {
       rebuildScene();
       return;
     }
 
-    const guardResult = validatePreviewApplyGuard(currentDocument, previewCommand, previewApplyGuard);
-    if (!guardResult.ok) {
-      previewError = guardResult.message;
-      rebuildScene();
-      return;
-    }
     const before = currentDocument;
-    currentDocument = applyApartmentCommand(currentDocument, previewCommand);
-    traceRecorder?.recordMutation(previewCommand, before, currentDocument);
-    selectedEntityId = extractAffectedEntityId(previewCommand) ?? selectedEntityId;
-    clearPreviewState();
+    currentDocument = result.document;
+    traceRecorder?.recordMutation(result.committedCommand, before, currentDocument);
+    selectedEntityId = extractAffectedEntityId(result.committedCommand) ?? selectedEntityId;
     rebuildScene();
   }
 
@@ -223,11 +227,39 @@ export function createViewerApp(
       });
       return;
     }
-    currentDocument = undoLastApartmentCommand(currentDocument);
-    clearPreviewState();
+    const result = undoCommittedReviewCommand(reviewState, currentDocument);
+    if (!result.undone) return;
+    currentDocument = result.document;
+    reviewState = result.state;
+    previewParityFailure = null;
     if (selectedEntityId && !currentDocument.entities.some((entity) => entity.id === selectedEntityId)) {
       selectedEntityId = undefined;
     }
+    rebuildScene();
+  }
+
+  function redoLastCommand() {
+    traceRecorder?.recordInput('hud.redo-last');
+    if (traceRecorder) {
+      traceRecorder.recordZonePublish('runtime.trace_warning', {
+        action: 'hud.redo-last',
+        message: 'Redo is disabled while trace capture is active to preserve deterministic replay.'
+      });
+      return;
+    }
+
+    const result = redoCommittedReviewCommand(reviewState, currentDocument);
+    reviewState = result.state;
+    previewParityFailure = null;
+    if (!result.redoneCommand) {
+      if (reviewState.previewError) {
+        rebuildScene();
+      }
+      return;
+    }
+
+    currentDocument = result.document;
+    selectedEntityId = extractAffectedEntityId(result.redoneCommand) ?? selectedEntityId;
     rebuildScene();
   }
 
