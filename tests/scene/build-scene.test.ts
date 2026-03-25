@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import apartmentFixture from '../../public/data/apartment.json';
 import { validateApartmentDocument } from '../../src/domain/apartment-document';
 import { applyApartmentCommand, type ApartmentCommand } from '../../src/domain/apartment-commands';
-import { buildApartmentScene } from '../../src/scene/build-scene';
+import { buildApartmentScene, selectionTargetKey } from '../../src/scene/build-scene';
 
 function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>): ApartmentCommand {
   return {
@@ -141,6 +141,9 @@ describe('buildApartmentScene', () => {
     expect(ceilingMesh?.userData.surfaceId).toBe('surface-ceiling-main');
     expect(wallSegments.length).toBeGreaterThan(0);
     expect(wallSegments[0].userData.surfaceId).toBe('surface-wall-main');
+    expect(built.targetObjects.get(selectionTargetKey({ kind: 'surface', surfaceId: 'surface-floor-main' }))).toBe(floorMesh);
+    expect(built.targetObjects.get(selectionTargetKey({ kind: 'surface', surfaceId: 'surface-ceiling-main' }))).toBe(ceilingMesh);
+    expect(built.targetObjects.get(selectionTargetKey({ kind: 'surface', surfaceId: 'surface-wall-main' }))).toBeDefined();
   });
 
   it('renders update_surface_material previews as transient surface overlays', () => {

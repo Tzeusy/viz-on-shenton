@@ -6,6 +6,12 @@ import { createBaseMaterials } from './materials';
 import { findPrimarySurfaceByKind } from './surface-utils';
 import type { RuntimeTargetIdentity } from './trace-harness';
 
+export type ApartmentSelectionTarget = { kind: 'entity'; entityId: string } | { kind: 'surface'; surfaceId: string };
+
+export function selectionTargetKey(target: ApartmentSelectionTarget) {
+  return target.kind === 'entity' ? `entity:${target.entityId}` : `surface:${target.surfaceId}`;
+}
+
 export interface ApartmentSceneBuildOptions {
   selectedEntityId?: string;
   selectedSurfaceId?: string;
@@ -43,6 +49,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   const derived = deriveApartmentGeometry(document);
   const materials = createBaseMaterials(document);
   const entityObjects = new Map<string, THREE.Mesh>();
+  const targetObjects = new Map<string, THREE.Object3D>();
   const selectableObjects: THREE.Object3D[] = [];
   const previewObjects: THREE.Object3D[] = [];
 
@@ -73,6 +80,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   applySurfaceSelectionVisualState(floorMesh, floorSurface?.id === options.selectedSurfaceId);
   if (floorSurface) {
     selectableObjects.push(floorMesh);
+    targetObjects.set(selectionTargetKey({ kind: 'surface', surfaceId: floorSurface.id }), floorMesh);
   }
   scene.add(floorMesh);
 
@@ -92,6 +100,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   applySurfaceSelectionVisualState(ceilingMesh, ceilingSurface?.id === options.selectedSurfaceId);
   if (ceilingSurface) {
     selectableObjects.push(ceilingMesh);
+    targetObjects.set(selectionTargetKey({ kind: 'surface', surfaceId: ceilingSurface.id }), ceilingMesh);
   }
   scene.add(ceilingMesh);
 
@@ -116,6 +125,9 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
       selectableObjects.push(line);
     }
     roomGroup.add(line);
+  }
+  if (wallSurface) {
+    targetObjects.set(selectionTargetKey({ kind: 'surface', surfaceId: wallSurface.id }), roomGroup);
   }
   scene.add(roomGroup);
 
@@ -155,6 +167,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
       selected: entity.id === options.selectedEntityId
     };
     entityObjects.set(entity.id, mesh);
+    targetObjects.set(selectionTargetKey({ kind: 'entity', entityId: entity.id }), mesh);
     selectableObjects.push(mesh);
     entityGroup.add(mesh);
   }
@@ -179,6 +192,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
     scene,
     derived,
     entityObjects,
+    targetObjects,
     selectableObjects,
     previewObjects,
     selectionContext: {

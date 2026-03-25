@@ -8,7 +8,8 @@ import {
   evaluatePlannerUiCatalogParity,
   type PlannerUiParityFailure
 } from '../domain/planner-ui-catalog-parity';
-import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
+import { computeInspectionPose } from './inspection';
+import { buildApartmentScene, selectionTargetKey, type ApartmentSelectionContext } from '../scene/build-scene';
 import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
 import { renderHud, type HudState } from '../ui/hud';
@@ -56,6 +57,7 @@ export function createViewerApp(
   let previewParityFailure: PlannerUiParityFailure | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
+  let targetObjects = new Map<string, THREE.Object3D>();
   let selectionContext: ApartmentSelectionContext = {
     selectedEntityId: null,
     selectedSurfaceId: null,
@@ -115,6 +117,7 @@ export function createViewerApp(
     });
     currentScene = built.scene;
     selectableObjects = built.selectableObjects;
+    targetObjects = built.targetObjects;
     selectionContext = built.selectionContext;
     const discoveryContext = buildCatalogDiscoveryContext(currentDocument, selectionContext);
     traceRecorder?.recordZonePublish('runtime.selection_context', selectionContext);
@@ -328,17 +331,38 @@ export function createViewerApp(
   }
 
   function recenterCamera() {
-    traceRecorder?.recordInput('hud.recenter-camera', { selectedEntityId: selectedEntityId ?? null });
-    const selectedEntity = selectedEntityId
-      ? currentDocument.entities.find((entity) => entity.id === selectedEntityId) ?? null
-      : null;
-    const nextTarget = selectedEntity
-      ? new THREE.Vector3(selectedEntity.positionM.x, 0.6, selectedEntity.positionM.z)
-      : DEFAULT_CONTROL_TARGET;
-    controls.target.copy(nextTarget);
-    if (!selectedEntity) {
+    traceRecorder?.recordInput('hud.recenter-camera', {
+      selectedEntityId: selectedEntityId ?? null,
+      selectedSurfaceId: selectedSurfaceId ?? null
+    });
+    const targetKey = selectedEntityId
+      ? selectionTargetKey({ kind: 'entity', entityId: selectedEntityId })
+      : selectedSurfaceId
+        ? selectionTargetKey({ kind: 'surface', surfaceId: selectedSurfaceId })
+        : null;
+    if (!targetKey) {
       camera.position.copy(DEFAULT_CAMERA_POSITION);
+      controls.target.copy(DEFAULT_CONTROL_TARGET);
+      controls.update();
+      return;
     }
+    const object = targetObjects.get(targetKey);
+    if (!object) {
+      camera.position.copy(DEFAULT_CAMERA_POSITION);
+      controls.target.copy(DEFAULT_CONTROL_TARGET);
+      controls.update();
+      return;
+    }
+    const pose = computeInspectionPose({
+      targetObject: object,
+      currentCameraPosition: camera.position,
+      cameraFovDeg: camera.fov,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      floorClearanceM: 0.45
+    });
+    controls.target.copy(pose.target);
+    camera.position.copy(pose.position);
     controls.update();
   }
 
@@ -348,7 +372,7 @@ export function createViewerApp(
     pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
 
-    const intersection = raycaster.intersectObjects(selectableObjects, false)[0];
+    const intersection = raycaster.intersectObjects(selectableObjects, true)[0];
     const selection = intersection ? findSelectionTarget(intersection.object) : {};
     traceRecorder?.recordInput('viewport.pointerdown', {
       normalizedPointer: { x: pointer.x, y: pointer.y },
