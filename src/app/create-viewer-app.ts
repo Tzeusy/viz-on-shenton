@@ -846,15 +846,15 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
   }
 
   if (command.type === 'replace_entity_asset') {
-    return `Replace ${command.entityId} with ${command.assetId}.`;
+    return `Replace ${command.entityId} with asset ${command.assetId}.`;
   }
 
   if (command.type === 'update_surface_material') {
-    return `Update ${command.surfaceId} finish slots.`;
+    return `Apply finish updates to ${command.surfaceId}.`;
   }
 
   if (command.type === 'batch_apply') {
-    return `Apply ${command.commands.length} deterministic edits in one batch.`;
+    return `${command.commands.length} deterministic edits staged for commit.`;
   }
 
   const entity = document.entities.find((item) => item.id === command.entityId);
