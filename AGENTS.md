@@ -20,6 +20,7 @@
 - Law-and-lore coverage now extends through RFC 0010 (`0003`-`0010` are draft subsystem contracts); use `about/law-and-lore/README.md` as the authoritative index/read order before editing or adding new RFCs.
 - OpenSpec expansion change `rfc-driven-contract-expansion-wave-1` carries the RFC 0003-0010 contract deepening layer; extend that change (or follow-up waves) rather than re-embedding subsystem rules only in umbrella RFC 0001/0002 references.
 - Planner context compaction authority now lives in `src/assistant/planner-context.ts` with governance-pinned `PLANNER_CONTEXT_BUDGET_POLICY_VERSION` (`planner-context-budget/v1`) and deterministic compaction metadata; tests are in `tests/assistant/planner-context.test.ts`.
+- Planner/UI catalog parity authority lives in `src/domain/planner-ui-catalog-parity.ts`; `create-viewer-app` preview staging now routes candidates through `evaluatePlannerUiCatalogParity` and surfaces `parity_mismatch` as explicit non-commit HUD/runtime state.
 
 <!-- BEGIN BEADS INTEGRATION -->
 ## Issue Tracking with bd (beads)

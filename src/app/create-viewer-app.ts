@@ -3,6 +3,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { capturePreviewApplyGuard, validatePreviewApplyGuard, type PreviewApplyGuard } from './preview-apply-guard';
+import {
+  defaultCatalogPolicySnapshot,
+  evaluatePlannerUiCatalogParity,
+  type PlannerUiParityFailure
+} from '../domain/planner-ui-catalog-parity';
 import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
 import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
@@ -26,6 +31,7 @@ export type PreviewDerivationResult =
       status: 'error';
       errorMessage: string;
       staleContext?: boolean;
+      parityFailure?: PlannerUiParityFailure;
     };
 
 export function createViewerApp(
@@ -39,6 +45,7 @@ export function createViewerApp(
   let selectedEntityId: string | undefined;
   let previewCommand: ApartmentCommand | undefined;
   let previewApplyGuard: PreviewApplyGuard | undefined;
+  let previewParityFailure: PlannerUiParityFailure | null = null;
   let previewError: string | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
@@ -106,16 +113,18 @@ export function createViewerApp(
     const previewLabel = previewCommand ? describeCommand(previewCommand, currentDocument) : null;
 
     const hudState: HudState = {
-      activeModeLabel: previewCommand ? 'Preview staged' : 'Editor ready',
+      activeModeLabel: previewParityFailure ? 'Parity mismatch (non-commit)' : previewCommand ? 'Preview staged' : 'Editor ready',
       selectedEntityName: selectedEntity ? describeEntityTitle(currentDocument, selectedEntity) : 'Nothing selected',
       selectedEntityDetail: selectedEntity
         ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
         : 'Click a furniture proxy in the viewport to target future edits.',
-      previewTitle: previewError ? 'Preview blocked' : previewLabel ?? 'No pending preview',
+      previewTitle: previewParityFailure ? 'Parity mismatch (non-commit)' : previewError ? 'Preview blocked' : previewLabel ?? 'No pending preview',
       previewDetail: previewError ?? describePreviewDetail(previewCommand, currentDocument),
       footnote: previewCommand
         ? 'Preview objects are transient. Apply to commit through the deterministic command layer.'
-        : 'Every runtime edit path is intended to flow through canonical document commands.'
+        : previewParityFailure
+          ? 'No changes were committed because planner/UI catalog policy parity failed for this request cycle.'
+          : 'Every runtime edit path is intended to flow through canonical document commands.'
     };
 
     renderHud(hud, currentDocument, hudState);
@@ -147,6 +156,7 @@ export function createViewerApp(
   function clearPreviewState() {
     previewCommand = undefined;
     previewApplyGuard = undefined;
+    previewParityFailure = null;
     previewError = null;
   }
 
@@ -159,13 +169,18 @@ export function createViewerApp(
       if (previewDerivation.staleContext) {
         selectedEntityId = undefined;
       }
+      if (previewDerivation.parityFailure) {
+        previewParityFailure = previewDerivation.parityFailure;
+        traceRecorder?.recordZonePublish('runtime.parity_mismatch', {
+          reasonCode: previewDerivation.parityFailure.reasonCode,
+          policyRevisionId: previewDerivation.parityFailure.policyRevisionId,
+          nonCommit: previewDerivation.parityFailure.nonCommit
+        });
+      }
       rebuildScene();
       return;
     }
     previewCommand = previewDerivation.command;
-    if (previewDerivation.staleContext) {
-      selectedEntityId = undefined;
-    }
     previewApplyGuard = capturePreviewApplyGuard(currentDocument, previewCommand);
 
     rebuildScene();
@@ -174,8 +189,10 @@ export function createViewerApp(
   function applyPreviewCommand() {
     traceRecorder?.recordInput('hud.apply-edit', {
       hasPreviewCommand: Boolean(previewCommand),
+      hasParityFailure: Boolean(previewParityFailure),
       selectedEntityId: selectedEntityId ?? null
     });
+    if (previewParityFailure) return;
     if (!previewCommand) return;
     if (!previewApplyGuard) {
       previewError = 'Preview is stale because apply metadata is missing. Regenerate preview before apply.';
@@ -295,11 +312,27 @@ export function createViewerApp(
   };
 }
 
-function derivePreviewCommand(document: ApartmentDocument, selectedEntityId?: string): ApartmentCommand | undefined {
-  if (selectedEntityId) {
-    return deriveSelectedEntityPreview(document, selectedEntityId);
+function derivePreviewCommand(
+  document: ApartmentDocument,
+  selectedEntityId?: string
+): { command?: ApartmentCommand; parityFailure?: PlannerUiParityFailure } {
+  const plannerCandidates = selectedEntityId
+    ? deriveSelectedEntityPreviewCandidates(document, selectedEntityId)
+    : deriveAddEntityPreviewCandidates(document);
+
+  const parity = evaluatePlannerUiCatalogParity({
+    document,
+    requestKey: selectedEntityId ? 'runtime.selected-entity-preview' : 'runtime.add-entity-preview',
+    policySnapshot: defaultCatalogPolicySnapshot(document),
+    plannerCandidates: plannerCandidates.map((command) => ({ command })),
+    uiCandidates: plannerCandidates.map((command) => ({ command }))
+  });
+
+  if (parity.status === 'parity_mismatch') {
+    return { parityFailure: parity };
   }
-  return deriveAddEntityPreview(document);
+
+  return { command: parity.selectedCommand };
 }
 
 export function derivePreviewForContext(
@@ -318,7 +351,16 @@ export function derivePreviewForContext(
     }
   }
 
-  const command = derivePreviewCommand(document, selectedEntityId);
+  const previewResult = derivePreviewCommand(document, selectedEntityId);
+  if (previewResult.parityFailure) {
+    return {
+      status: 'error',
+      errorMessage: `${previewResult.parityFailure.message} ${previewResult.parityFailure.guidance}`,
+      parityFailure: previewResult.parityFailure
+    };
+  }
+
+  const command = previewResult.command;
   if (command) {
     return { status: 'success', command };
   }
@@ -336,21 +378,27 @@ export function derivePreviewForContext(
   };
 }
 
-function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand | undefined {
+function deriveSelectedEntityPreviewCandidates(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand[] {
+  return deriveSelectedEntityPreview(document, selectedEntityId);
+}
+
+function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand[] {
   const entity = document.entities.find((item) => item.id === selectedEntityId);
-  if (!entity) return undefined;
+  if (!entity) return [];
 
   const isBlue = entity.materialOverrides.some((override) => override.slot === 'upholstery' && override.colorHex === '#1d4ed8');
   if (!isBlue) {
-    return {
-      type: 'update_entity_material',
-      entityId: entity.id,
-      materialOverrides: [{ slot: 'upholstery', colorHex: '#1d4ed8' }]
-    };
+    return [
+      {
+        type: 'update_entity_material',
+        entityId: entity.id,
+        materialOverrides: [{ slot: 'upholstery', colorHex: '#1d4ed8' }]
+      }
+    ];
   }
 
   const rotationDeg = (entity.rotationDeg + 90) % 360;
-  const candidates: ApartmentCommand[] = [
+  return [
     {
       type: 'update_entity_transform',
       entityId: entity.id,
@@ -376,12 +424,10 @@ function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntity
       }
     }
   ];
-
-  return findFirstValidCommand(document, candidates);
 }
 
-function deriveAddEntityPreview(document: ApartmentDocument): ApartmentCommand | undefined {
-  const candidates: ApartmentCommand[] = [
+function deriveAddEntityPreviewCandidates(document: ApartmentDocument): ApartmentCommand[] {
+  return [
     {
       type: 'add_entity',
       entity: {
@@ -419,20 +465,6 @@ function deriveAddEntityPreview(document: ApartmentDocument): ApartmentCommand |
       }
     }
   ];
-
-  return findFirstValidCommand(document, candidates);
-}
-
-function findFirstValidCommand(document: ApartmentDocument, candidates: ApartmentCommand[]) {
-  for (const candidate of candidates) {
-    try {
-      applyApartmentCommand(document, candidate);
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
 }
 
 function nextEntityId(document: ApartmentDocument, stem: string): string {
