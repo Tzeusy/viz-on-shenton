@@ -116,9 +116,19 @@ describe('assistant response contract', () => {
       createRejectedResponse({
         message: 'Outside supported workflow.',
         reasonCategory: 'scope-boundary',
-        safeNextStep: ''
+        nextStep: ''
       })
     ).toThrowError(AssistantResponseContractError);
+  });
+
+  it('accepts deprecated safeNextStep alias for backward compatibility', () => {
+    const rejected = createRejectedResponse({
+      message: 'Outside supported workflow.',
+      reasonCategory: 'scope-boundary',
+      safeNextStep: 'Choose one supported room-level finish change.'
+    });
+
+    expect(rejected.nextStep).toBe('Choose one supported room-level finish change.');
   });
 
   it('builds bounded clarification prompts using only missing disambiguation signals', () => {
@@ -147,6 +157,32 @@ describe('assistant response contract', () => {
       createClarificationResponse({
         intentClass: 'supported_ambiguous_edit',
         missingSignals: []
+      })
+    ).toThrowError(AssistantResponseContractError);
+  });
+
+  it('rejects overly verbose response messages to preserve edit flow pacing', () => {
+    const verboseMessage =
+      'Preview is now prepared and staged for review while additional context is described in narrative detail that does not help the next edit action.';
+
+    expect(() => createPassiveResponse('staged', verboseMessage)).toThrowError(AssistantResponseContractError);
+  });
+
+  it('rejects non-action-oriented response messages', () => {
+    expect(() => createPassiveResponse('staged', 'Everything is nice.')).toThrowError(AssistantResponseContractError);
+  });
+
+  it('rejects responses that exceed the sentence cap even when char limit passes', () => {
+    expect(() => createPassiveResponse('staged', 'Preview ready. Review now. Approve next.')).toThrowError(
+      AssistantResponseContractError
+    );
+  });
+
+  it('rejects clarification prompts that ask too many questions at once', () => {
+    expect(() =>
+      createClarificationResponse({
+        intentClass: 'supported_ambiguous_edit',
+        missingSignals: ['target_entity', 'target_space', 'placement_variant']
       })
     ).toThrowError(AssistantResponseContractError);
   });

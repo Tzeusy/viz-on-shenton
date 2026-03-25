@@ -73,6 +73,23 @@ export interface PassiveResponse extends ResponseBase {
   state: PassiveResponseState;
 }
 
+export const ASSISTANT_RESPONSE_GUARDRAILS = Object.freeze({
+  maxMessageChars: 120,
+  maxMessageSentences: 2,
+  maxClarificationSignals: 2,
+  maxClarificationPromptChars: 140,
+  maxNextStepChars: 120
+});
+
+const STATE_ACTION_KEYWORDS: Record<AssistantOutcomeState, readonly string[]> = {
+  clarified: ['clarif', 'question', 'specify', 'target', 'provide'],
+  staged: ['stage', 'preview', 'review', 'approve'],
+  awaiting_approval: ['approval', 'approve', 'confirm', 'wait', 'review'],
+  applied: ['appl', 'saved', 'commit'],
+  rejected: ['reject', 'unsupported', 'outside', 'cannot', 'blocked'],
+  failed: ['fail', 'error', 'retry', 'validation']
+};
+
 const CLARIFIABLE_SIGNAL_SETS: Record<
   Exclude<BoundedV1IntentClass, 'unsupported_v1_request'>,
   readonly ClarificationSignal[]
@@ -100,7 +117,8 @@ const SAFE_FALLBACK_NEXT_STEPS: Record<RejectionReasonCategory, string> = {
 };
 
 export function createPassiveResponse(state: PassiveResponseState, message: string): PassiveResponse {
-  return { state, message };
+  const safeMessage = ensureMessageGuardrails(state, message);
+  return { state, message: safeMessage };
 }
 
 export function createAppliedResponse(input: {
@@ -118,9 +136,11 @@ export function createAppliedResponse(input: {
     throw new AssistantResponseContractError('`applied` requires a committed revisionId.');
   }
 
+  const safeMessage = ensureMessageGuardrails('applied', input.message);
+
   return {
     state: 'applied',
-    message: input.message,
+    message: safeMessage,
     validation: {
       deterministic: true,
       passed: true
@@ -136,18 +156,23 @@ export function createRejectedResponse(input: {
   message: string;
   reasonCategory: RejectionReasonCategory;
   nextStep?: string;
+  /**
+   * @deprecated Use `nextStep` instead.
+   */
   safeNextStep?: string;
 }): RejectedResponse {
   const nextStep = input.nextStep ?? input.safeNextStep ?? SAFE_FALLBACK_NEXT_STEPS[input.reasonCategory];
   if (!nextStep) {
     throw new AssistantResponseContractError('`rejected` responses require a safe next-step guidance string.');
   }
+  const safeMessage = ensureMessageGuardrails('rejected', input.message);
+  const safeNextStep = ensureNextStepGuardrails(nextStep);
 
   return {
     state: 'rejected',
-    message: input.message,
+    message: safeMessage,
     reasonCategory: input.reasonCategory,
-    nextStep
+    nextStep: safeNextStep
   };
 }
 
@@ -160,6 +185,7 @@ export function createClarificationResponse(input: {
   }
 
   const allowedSignals = new Set(CLARIFIABLE_SIGNAL_SETS[input.intentClass]);
+  const seenSignals = new Set<ClarificationSignal>();
   const uniqueSignals: ClarificationSignal[] = [];
   for (const signal of input.missingSignals) {
     if (!allowedSignals.has(signal)) {
@@ -167,18 +193,98 @@ export function createClarificationResponse(input: {
         `Signal "${signal}" is not allowed for intent class "${input.intentClass}".`
       );
     }
-    if (!uniqueSignals.includes(signal)) {
-      uniqueSignals.push(signal);
+    if (seenSignals.has(signal)) {
+      continue;
     }
+    seenSignals.add(signal);
+    uniqueSignals.push(signal);
+  }
+
+  if (uniqueSignals.length > ASSISTANT_RESPONSE_GUARDRAILS.maxClarificationSignals) {
+    throw new AssistantResponseContractError(
+      `Clarification prompts may include at most ${ASSISTANT_RESPONSE_GUARDRAILS.maxClarificationSignals} missing signals.`
+    );
   }
 
   const prompt = uniqueSignals.map((signal) => SIGNAL_PROMPTS[signal]).join(' ');
+  if (prompt.length > ASSISTANT_RESPONSE_GUARDRAILS.maxClarificationPromptChars) {
+    throw new AssistantResponseContractError(
+      `Clarification prompt exceeds ${ASSISTANT_RESPONSE_GUARDRAILS.maxClarificationPromptChars} characters.`
+    );
+  }
 
+  const message = ensureMessageGuardrails('clarified', 'Need clarification to safely continue with this request.');
   return {
     state: 'clarified',
-    message: 'Need clarification to safely continue with this request.',
+    message,
     intentClass: input.intentClass,
     missingSignals: uniqueSignals,
     prompt
   };
+}
+
+function ensureMessageGuardrails(state: AssistantOutcomeState, message: string): string {
+  const normalized = normalizeText(message, 'message');
+
+  if (normalized.length > ASSISTANT_RESPONSE_GUARDRAILS.maxMessageChars) {
+    throw new AssistantResponseContractError(
+      `Response message exceeds ${ASSISTANT_RESPONSE_GUARDRAILS.maxMessageChars} characters.`
+    );
+  }
+
+  const sentenceCount = countSentences(normalized);
+  if (sentenceCount > ASSISTANT_RESPONSE_GUARDRAILS.maxMessageSentences) {
+    throw new AssistantResponseContractError(
+      `Response message exceeds ${ASSISTANT_RESPONSE_GUARDRAILS.maxMessageSentences} sentences.`
+    );
+  }
+
+  const actionKeywords = STATE_ACTION_KEYWORDS[state];
+  if (!containsAnyKeyword(normalized, actionKeywords)) {
+    throw new AssistantResponseContractError(
+      `Response message for state "${state}" must remain action-oriented.`
+    );
+  }
+
+  return normalized;
+}
+
+function ensureNextStepGuardrails(nextStep: string): string {
+  const normalized = normalizeText(nextStep, 'nextStep');
+
+  if (normalized.length > ASSISTANT_RESPONSE_GUARDRAILS.maxNextStepChars) {
+    throw new AssistantResponseContractError(
+      `Rejected next-step guidance exceeds ${ASSISTANT_RESPONSE_GUARDRAILS.maxNextStepChars} characters.`
+    );
+  }
+
+  if (!containsAnyKeyword(normalized, ['try', 'use', 'adjust', 'provide', 'choose', 'confirm', 'review', 'select'])) {
+    throw new AssistantResponseContractError('Rejected next-step guidance must include a concrete action.');
+  }
+
+  return normalized;
+}
+
+function normalizeText(value: string, fieldName: 'message' | 'nextStep'): string {
+  const normalized = value.trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    if (fieldName === 'nextStep') {
+      throw new AssistantResponseContractError('`rejected` responses require a safe next-step guidance string.');
+    }
+    throw new AssistantResponseContractError('Assistant response message must not be empty.');
+  }
+  return normalized;
+}
+
+function containsAnyKeyword(value: string, keywords: readonly string[]): boolean {
+  const lower = value.toLowerCase();
+  return keywords.some((keyword) => lower.includes(keyword));
+}
+
+function countSentences(value: string): number {
+  const terminators = value.match(/[.!?]+(?=\s|$)/g);
+  if (!terminators) {
+    return 1;
+  }
+  return terminators.length;
 }
