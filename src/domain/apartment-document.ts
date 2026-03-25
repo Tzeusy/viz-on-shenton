@@ -945,7 +945,10 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
       assertIsoTimestamp(entry.recordedAtIso, `history[${index}] recordedAtIso`);
       const recordedAtMs = Date.parse(entry.recordedAtIso);
       const capturedAtMs = Date.parse(candidate.snapshot.capturedAtIso);
-      if (recordedAtMs > capturedAtMs) {
+      const allowsPostSnapshotRecordedAt =
+        entry.command.type === 'catalog_replay_substitution_apply' ||
+        entry.command.type === 'catalog_replay_substitution_review_required';
+      if (recordedAtMs > capturedAtMs && !allowsPostSnapshotRecordedAt) {
         throw new Error(`history[${index}] recordedAtIso must not be after snapshot.capturedAtIso`);
       }
       if (index > 0 && recordedAtMs < previousRecordedAtMs) {

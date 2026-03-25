@@ -1,18 +1,26 @@
 import type { ApartmentCommand } from '../domain/apartment-commands';
 import type { ApartmentDocument, SnapshotSource } from '../domain/apartment-document';
 import { validateApartmentDocument } from '../domain/apartment-document';
+import {
+  applyCatalogReplayGovernance,
+  type CatalogReplayGovernanceDiagnostic,
+  type CatalogReplayGovernanceOptions
+} from './catalog-replay-governance';
 
 export type SnapshotRecoveryAction =
   | 'retry-save'
   | 'retry-load'
   | 'discard-corrupt-snapshot'
   | 'save-snapshot';
+export type SnapshotReasonCode = 'catalog_replay_unresolved' | 'catalog_replay_review_required';
 
 export interface SnapshotNotice {
   severity: 'info' | 'error';
   title: string;
   detail: string;
   recoveryAction: SnapshotRecoveryAction;
+  reasonCode?: SnapshotReasonCode;
+  diagnostics?: CatalogReplayGovernanceDiagnostic[];
 }
 
 export interface SnapshotRuntimeState {
@@ -108,7 +116,11 @@ export function saveSnapshot(
 export function reloadSnapshot(
   state: SnapshotRuntimeState,
   storage: SnapshotStorage,
-  options: { restoreDocument?: (document: ApartmentDocument) => ApartmentDocument; nowIso?: string } = {}
+  options: {
+    restoreDocument?: (document: ApartmentDocument) => ApartmentDocument;
+    nowIso?: string;
+    catalogReplay?: CatalogReplayGovernanceOptions;
+  } = {}
 ): SnapshotRuntimeState {
   const nowIso = options.nowIso ?? new Date().toISOString();
   const rawSnapshot = storage.readSnapshot();
@@ -139,7 +151,48 @@ export function reloadSnapshot(
   }
 
   try {
-    const restored = options.restoreDocument ? options.restoreDocument(validatedDocument) : validatedDocument;
+    let replayDocument = validatedDocument;
+    if (options.catalogReplay) {
+      const governanceResult = applyCatalogReplayGovernance(validatedDocument, {
+        ...options.catalogReplay,
+        recordedAtIso: nowIso
+      });
+      if (governanceResult.status === 'unresolved') {
+        return recoverFromFailure(state, {
+          title: 'Reload failed',
+          detail:
+            governanceResult.diagnostics[0]?.reason ??
+            'Catalog replay could not resolve one or more historical references.',
+          recoveryAction: 'retry-load',
+          reasonCode: 'catalog_replay_unresolved',
+          diagnostics: governanceResult.diagnostics
+        });
+      }
+      replayDocument = governanceResult.document;
+      if (governanceResult.status === 'requires_review') {
+        const selectedEntityId = coerceSelection(state.selectedEntityId, replayDocument);
+        return {
+          ...state,
+          currentDocument: replayDocument,
+          lastKnownGoodDocument: state.lastKnownGoodDocument,
+          selectedEntityId,
+          previewCommand: undefined,
+          previewError: null,
+          notice: {
+            severity: 'error',
+            title: 'Reload requires substitution review',
+            detail:
+              governanceResult.diagnostics[0]?.reason ??
+              'Reload detected a visible substitution that must be reviewed before commit.',
+            recoveryAction: 'retry-load',
+            reasonCode: 'catalog_replay_review_required',
+            diagnostics: governanceResult.diagnostics
+          }
+        };
+      }
+    }
+
+    const restored = options.restoreDocument ? options.restoreDocument(replayDocument) : replayDocument;
     const selectedEntityId = coerceSelection(state.selectedEntityId, restored);
     return {
       ...state,
@@ -203,7 +256,13 @@ export function createLocalStorageSnapshotStorage(
 
 function recoverFromFailure(
   state: SnapshotRuntimeState,
-  details: { title: string; detail: string; recoveryAction: SnapshotRecoveryAction }
+  details: {
+    title: string;
+    detail: string;
+    recoveryAction: SnapshotRecoveryAction;
+    reasonCode?: SnapshotReasonCode;
+    diagnostics?: CatalogReplayGovernanceDiagnostic[];
+  }
 ): SnapshotRuntimeState {
   const recoveredDocument = state.lastKnownGoodDocument;
   const selectedEntityId = coerceSelection(state.selectedEntityId, recoveredDocument);
@@ -217,7 +276,9 @@ function recoverFromFailure(
       severity: 'error',
       title: details.title,
       detail: details.detail,
-      recoveryAction: details.recoveryAction
+      recoveryAction: details.recoveryAction,
+      reasonCode: details.reasonCode,
+      diagnostics: details.diagnostics
     }
   };
 }
