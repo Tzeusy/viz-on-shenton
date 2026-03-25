@@ -7,6 +7,7 @@
 - OpenSpec is now decomposed into feature-specific v1 changes under `openspec/changes/`: program map, canonical document/command spine, editor runtime/selection, curated asset/material library, review/persistence flow, and natural-language assistant. Extend those instead of growing the original umbrella change.
 - `bd worktree create` currently checks out a minimal backup-only git baseline (`README.md` + `.beads` redirect lineage); implementation beads targeting the full runtime/spec codebase are non-actionable until the intended project baseline is committed/synced onto `main`.
 - Beads issue prefix for this project is `viz` (`bd config get issue_prefix`).
+- Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
 
 <!-- BEGIN BEADS INTEGRATION -->
 ## Issue Tracking with bd (beads)

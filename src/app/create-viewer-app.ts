@@ -3,12 +3,24 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
+import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { renderHud, type HudState } from '../ui/hud';
 
 const DEFAULT_CAMERA_POSITION = new THREE.Vector3(0, 5.4, 6.5);
 const DEFAULT_CONTROL_TARGET = new THREE.Vector3(0, 0.6, 0);
 
-export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: ApartmentDocument) {
+export interface ViewerAppOptions {
+  traceRecorder?: SceneTraceRecorder;
+  captureTimingEvents?: boolean;
+}
+
+export function createViewerApp(
+  root: HTMLElement,
+  hud: HTMLElement,
+  apartment: ApartmentDocument,
+  options: ViewerAppOptions = {}
+) {
+  const traceRecorder = options.traceRecorder;
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
   let selectedEntityId: string | undefined;
   let previewCommand: ApartmentCommand | undefined;
@@ -58,6 +70,10 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
     currentScene = built.scene;
     selectableObjects = built.selectableObjects;
     selectionContext = built.selectionContext;
+    traceRecorder?.recordZonePublish('runtime.selection_context', selectionContext);
+    if (previewError) {
+      traceRecorder?.recordZonePublish('runtime.preview_error', { message: previewError });
+    }
     renderHudState();
   }
 
@@ -94,6 +110,7 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   }
 
   function stagePreviewCommand() {
+    traceRecorder?.recordInput('hud.preview-edit', { selectedEntityId: selectedEntityId ?? null });
     previewError = null;
     previewCommand = derivePreviewCommand(currentDocument, selectedEntityId);
     if (!previewCommand) {
@@ -105,8 +122,14 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   }
 
   function applyPreviewCommand() {
+    traceRecorder?.recordInput('hud.apply-edit', {
+      hasPreviewCommand: Boolean(previewCommand),
+      selectedEntityId: selectedEntityId ?? null
+    });
     if (!previewCommand) return;
+    const before = currentDocument;
     currentDocument = applyApartmentCommand(currentDocument, previewCommand);
+    traceRecorder?.recordMutation(previewCommand, before, currentDocument);
     selectedEntityId = extractAffectedEntityId(previewCommand) ?? selectedEntityId;
     previewCommand = undefined;
     previewError = null;
@@ -114,6 +137,14 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   }
 
   function undoLastCommand() {
+    traceRecorder?.recordInput('hud.undo-last');
+    if (traceRecorder) {
+      traceRecorder.recordZonePublish('runtime.trace_warning', {
+        action: 'hud.undo-last',
+        message: 'Undo is disabled while trace capture is active to preserve deterministic replay.'
+      });
+      return;
+    }
     currentDocument = undoLastApartmentCommand(currentDocument);
     previewCommand = undefined;
     previewError = null;
@@ -124,6 +155,7 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   }
 
   function clearSelection() {
+    traceRecorder?.recordInput('hud.clear-selection');
     selectedEntityId = undefined;
     previewCommand = undefined;
     previewError = null;
@@ -131,6 +163,7 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   }
 
   function recenterCamera() {
+    traceRecorder?.recordInput('hud.recenter-camera', { selectedEntityId: selectedEntityId ?? null });
     const selectedEntity = selectedEntityId
       ? currentDocument.entities.find((entity) => entity.id === selectedEntityId) ?? null
       : null;
@@ -152,6 +185,10 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
 
     const intersection = raycaster.intersectObjects(selectableObjects, false)[0];
     const entityId = intersection ? findEntityId(intersection.object) : undefined;
+    traceRecorder?.recordInput('viewport.pointerdown', {
+      normalizedPointer: { x: pointer.x, y: pointer.y },
+      selectedEntityId: entityId ?? null
+    });
     selectedEntityId = entityId;
     previewCommand = undefined;
     previewError = null;
@@ -167,7 +204,15 @@ export function createViewerApp(root: HTMLElement, hud: HTMLElement, apartment: 
   };
 
   let animationFrame = 0;
-  const frame = () => {
+  let previousFrameTime = 0;
+  let elapsedMs = 0;
+  const frame = (timeMs: number) => {
+    if (options.captureTimingEvents) {
+      const deltaMs = previousFrameTime === 0 ? 0 : Math.max(0, timeMs - previousFrameTime);
+      previousFrameTime = timeMs;
+      elapsedMs += deltaMs;
+      traceRecorder?.recordTiming({ deltaMs, elapsedMs });
+    }
     controls.update();
     renderer.render(currentScene, camera);
     animationFrame = window.requestAnimationFrame(frame);
