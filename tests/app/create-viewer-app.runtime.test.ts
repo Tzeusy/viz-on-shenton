@@ -5,6 +5,7 @@ import { PREVIEW_POLICY_DRIFT_CODE } from '../../src/app/review-flow';
 
 const runtimeState = vi.hoisted(() => ({
   lastHudState: null as Record<string, unknown> | null,
+  lastHudDocument: null as { entities?: unknown[] } | null,
   lastRendererDomElement: null as
     | {
         dispatchPointerDown: (event: { clientX: number; clientY: number }) => void;
@@ -149,7 +150,8 @@ vi.mock('../../src/scene/build-scene', async () => {
 });
 
 vi.mock('../../src/ui/hud', () => ({
-  renderHud(_container: unknown, _document: unknown, state: Record<string, unknown>) {
+  renderHud(_container: unknown, document: { entities?: unknown[] }, state: Record<string, unknown>) {
+    runtimeState.lastHudDocument = document;
     runtimeState.lastHudState = state;
   }
 }));
@@ -196,8 +198,40 @@ class FakeActionButton {
   }
 }
 
+class FakeTextInput {
+  value = '';
+  private onKeydown: ((event: { key: string; preventDefault: () => void }) => void) | null = null;
+  private onInput: (() => void) | null = null;
+  private onChange: (() => void) | null = null;
+
+  addEventListener(event: string, handler: (() => void) | ((event: { key: string; preventDefault: () => void }) => void)): void {
+    if (event === 'keydown') {
+      this.onKeydown = handler as (event: { key: string; preventDefault: () => void }) => void;
+      return;
+    }
+    if (event === 'input') {
+      this.onInput = handler as () => void;
+      return;
+    }
+    if (event === 'change') {
+      this.onChange = handler as () => void;
+    }
+  }
+
+  keydownEnter(): void {
+    this.onKeydown?.({ key: 'Enter', preventDefault() {} });
+  }
+
+  type(value: string): void {
+    this.value = value;
+    this.onInput?.();
+    this.onChange?.();
+  }
+}
+
 class FakeHudContainer {
   private readonly buttons = new Map<string, FakeActionButton>();
+  private readonly assistantInput = new FakeTextInput();
 
   constructor(actions: string[]) {
     for (const action of actions) {
@@ -206,6 +240,9 @@ class FakeHudContainer {
   }
 
   querySelector(selector: string): FakeActionButton | null {
+    if (selector === '[data-assistant-input]') {
+      return this.assistantInput as unknown as FakeActionButton;
+    }
     const match = selector.match(/\[data-action="([^"]+)"\]/);
     if (!match) return null;
     return this.buttons.get(match[1]) ?? null;
@@ -214,10 +251,15 @@ class FakeHudContainer {
   click(action: string): void {
     this.buttons.get(action)?.click();
   }
+
+  setAssistantInput(value: string): void {
+    this.assistantInput.type(value);
+  }
 }
 
 beforeEach(() => {
   runtimeState.lastHudState = null;
+  runtimeState.lastHudDocument = null;
   runtimeState.lastRendererDomElement = null;
 
   const fakeWindow = {
@@ -253,6 +295,7 @@ describe('createViewerApp surface targeting', () => {
       'apply-edit',
       'undo-last',
       'redo-last',
+      'assistant-send',
       'clear-selection',
       'recenter-camera'
     ]);
@@ -292,8 +335,65 @@ describe('createViewerApp surface targeting', () => {
     expect(previewError).toBeUndefined();
     expect(selectionContext?.selectedSurfaceId).toBe(floorSurfaceId);
     expect(runtimeState.lastHudState?.previewTitle).toBe('Preview surface finish change');
-    expect(runtimeState.lastHudState?.previewDetail).toBe(`Apply finish updates to ${floorSurfaceId}.`);
+    expect(runtimeState.lastHudState?.previewDetail).toBe(`Update ${floorSurfaceId} finish slots.`);
     expect(runtimeState.lastHudState?.selectedEntityName).toBe('Floor surface');
+
+    app.dispose();
+  });
+
+  it('routes assistant alternatives through staged review and approval apply', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'assistant-send',
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment);
+
+    hud.setAssistantInput('put a sofa here');
+    hud.click('assistant-send');
+    expect(runtimeState.lastHudState?.assistantTitle).toBe('Review required');
+    expect(String(runtimeState.lastHudState?.assistantDetail)).toContain('Option 1');
+
+    hud.setAssistantInput('option 1');
+    hud.click('assistant-send');
+    expect(String(runtimeState.lastHudState?.previewTitle)).toContain('Preview add');
+
+    hud.setAssistantInput('approve it');
+    hud.click('assistant-send');
+    expect(runtimeState.lastHudState?.assistantTitle).toBe('Applied');
+    expect(runtimeState.lastHudDocument?.entities?.length).toBe(1);
+
+    app.dispose();
+  });
+
+  it('preserves in-progress assistant draft across HUD rebuilds', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'assistant-send',
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment);
+
+    hud.setAssistantInput('make that sofa');
+    hud.click('clear-selection');
+
+    expect(runtimeState.lastHudState?.assistantDraft).toBe('make that sofa');
 
     app.dispose();
   });
@@ -399,6 +499,43 @@ describe('createViewerApp surface targeting', () => {
     expect(String(runtimeState.lastHudState?.previewDetail)).toContain(
       'No changes were committed because active catalog policy changed during this request cycle.'
     );
+
+    app.dispose();
+  });
+
+  it('re-renders rejection state when assistant approval apply fails', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'assistant-send',
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+    let policySnapshot = {
+      revisionId: 'catalog-r1',
+      approvedAssetIds: (apartment.assetCatalog ?? []).map((asset) => asset.id),
+      retiredAssetIds: []
+    };
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, {
+      catalogPolicySnapshotProvider: () => policySnapshot
+    });
+
+    hud.click('preview-edit');
+    policySnapshot = {
+      ...policySnapshot,
+      revisionId: 'catalog-r2'
+    };
+    hud.setAssistantInput('approve it');
+    hud.click('assistant-send');
+
+    expect(runtimeState.lastHudState?.assistantTitle).toBe('Rejected');
+    expect(String(runtimeState.lastHudState?.assistantDetail).toLowerCase()).toContain('active catalog policy changed');
 
     app.dispose();
   });

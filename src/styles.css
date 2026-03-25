@@ -179,6 +179,28 @@ body {
   gap: 10px;
 }
 
+.hud-assistant-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.hud-input {
+  width: 100%;
+  border: 1px solid rgba(48, 63, 68, 0.12);
+  border-radius: 999px;
+  padding: 10px 14px;
+  background: var(--button-fill);
+  color: var(--ink-accent);
+  font: inherit;
+  font-size: 13px;
+}
+
+.hud-input:focus-visible {
+  outline: 2px solid rgba(44, 61, 68, 0.35);
+  outline-offset: 2px;
+}
+
 .hud-button {
   appearance: none;
   border: 1px solid rgba(48, 63, 68, 0.12);
@@ -265,5 +287,9 @@ code {
 
   .hud-button {
     width: 100%;
+  }
+
+  .hud-assistant-inputs {
+    grid-template-columns: 1fr;
   }
 }

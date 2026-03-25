@@ -6,6 +6,9 @@ export interface HudState {
   selectedEntityDetail?: string;
   previewTitle?: string;
   previewDetail?: string;
+  assistantDraft?: string;
+  assistantTitle?: string;
+  assistantDetail?: string;
   persistenceTitle?: string;
   persistenceDetail?: string;
   footnote?: string;
@@ -18,6 +21,9 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
     state.selectedEntityDetail ?? 'Click a furniture proxy or use the future selection bridge.';
   const previewTitle = state.previewTitle ?? 'No pending preview';
   const previewDetail = state.previewDetail ?? 'Planner output will appear here before commit.';
+  const assistantDraft = state.assistantDraft ?? '';
+  const assistantTitle = state.assistantTitle ?? 'Assistant idle';
+  const assistantDetail = state.assistantDetail ?? 'Describe an edit request to stage, review, or apply safely.';
   const persistenceTitle = state.persistenceTitle ?? 'No snapshot activity yet';
   const persistenceDetail = state.persistenceDetail ?? 'Save to persist the current committed state.';
   const footnote =
@@ -68,6 +74,27 @@ export function renderHud(container: HTMLElement, document: ApartmentDocument, s
         <div class="hud-state" data-hud-persistence>
           <strong data-hud-persistence-title>${escapeHtml(persistenceTitle)}</strong>
           <span data-hud-persistence-detail>${escapeHtml(persistenceDetail)}</span>
+        </div>
+      </section>
+
+      <section class="hud-section" aria-labelledby="hud-assistant-status">
+        <div class="hud-section-label" id="hud-assistant-status">Assistant</div>
+        <div class="hud-state" data-hud-assistant>
+          <strong data-hud-assistant-title>${escapeHtml(assistantTitle)}</strong>
+          <span data-hud-assistant-detail>${escapeHtml(assistantDetail)}</span>
+        </div>
+        <div class="hud-assistant-inputs">
+          <input
+            type="text"
+            class="hud-input"
+            data-assistant-input
+            value="${escapeHtml(assistantDraft)}"
+            placeholder="Try: make that sofa blue"
+            aria-label="Assistant edit request"
+          />
+          <button type="button" class="hud-button hud-button--primary" data-action="assistant-send">
+            Send request
+          </button>
         </div>
       </section>
 

@@ -30,6 +30,11 @@ import {
   stageReviewPreview,
   undoCommittedReviewCommand
 } from './review-flow';
+import {
+  resolveAssistantTurn,
+  type AssistantCandidatePlan,
+  type AssistantTurnDecision
+} from './assistant-flow';
 
 const DEFAULT_CAMERA_POSITION = new THREE.Vector3(0, 5.4, 6.5);
 const DEFAULT_CONTROL_TARGET = new THREE.Vector3(0, 0.6, 0);
@@ -68,6 +73,10 @@ export function createViewerApp(
   let previewParityFailure: PlannerUiParityFailure | null = null;
   let cyclePolicySnapshot: CatalogPolicySnapshot | null = null;
   let snapshotNotice: SnapshotNotice | null = null;
+  let assistantDraft = '';
+  let assistantTitle = 'Assistant idle';
+  let assistantDetail = 'Describe an edit request to stage, review, or apply safely.';
+  let pendingAssistantCandidates: AssistantCandidatePlan[] = [];
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
   let targetObjects = new Map<string, THREE.Object3D>();
@@ -174,6 +183,9 @@ export function createViewerApp(
           ? 'Preview blocked'
           : previewLabel ?? 'No pending preview',
       previewDetail: reviewState.previewError ?? describePreviewDetail(reviewState.previewCommand, currentDocument),
+      assistantDraft,
+      assistantTitle,
+      assistantDetail,
       persistenceTitle: snapshotNotice?.title ?? 'No snapshot activity yet',
       persistenceDetail: snapshotNotice
         ? `${snapshotNotice.detail} Next step: ${describeRecoveryAction(snapshotNotice.recoveryAction)}.`
@@ -197,6 +209,23 @@ export function createViewerApp(
     bindHudAction('reload-snapshot', reloadCurrentSnapshot);
     bindHudAction('clear-selection', clearSelection);
     bindHudAction('recenter-camera', recenterCamera);
+    bindHudAction('assistant-send', handleAssistantRequest);
+    bindAssistantInput();
+  }
+
+  function bindAssistantInput() {
+    const input = hud.querySelector<HTMLInputElement>('[data-assistant-input]');
+    if (!input) return;
+    const syncDraft = () => {
+      assistantDraft = input.value;
+    };
+    input.addEventListener('input', syncDraft);
+    input.addEventListener('change', syncDraft);
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      handleAssistantRequest();
+    });
   }
 
   function recoverStaleTarget(input: { message: string; staleEntityId?: string; staleSurfaceId?: string; reason?: string }) {
@@ -251,6 +280,71 @@ export function createViewerApp(
     cyclePolicySnapshot = null;
   }
 
+  function readAssistantRequest(): string {
+    return hud.querySelector<HTMLInputElement>('[data-assistant-input]')?.value ?? assistantDraft;
+  }
+
+  function handleAssistantRequest() {
+    const utterance = readAssistantRequest().trim();
+    assistantDraft = utterance;
+    traceRecorder?.recordInput('hud.assistant-send', {
+      utteranceLength: utterance.length,
+      hasStagedPreview: Boolean(reviewState.previewCommand),
+      selectedEntityId: selectedEntityId ?? null,
+      selectedSurfaceId: selectedSurfaceId ?? null
+    });
+
+    const decision = resolveAssistantTurn({
+      utterance,
+      document: currentDocument,
+      selectionContext,
+      hasStagedPreview: Boolean(reviewState.previewCommand),
+      pendingCandidatePlans: pendingAssistantCandidates
+    });
+
+    assistantTitle = formatAssistantStateLabel(decision);
+    assistantDetail = decision.responseSummary;
+    pendingAssistantCandidates = decision.candidatePlans ? [...decision.candidatePlans] : [];
+    snapshotNotice = null;
+
+    if (decision.route === 'route_to_review' && decision.command) {
+      clearPreviewState();
+      reviewState = stageReviewPreview(reviewState, currentDocument, decision.command);
+      pendingAssistantCandidates = [];
+      rebuildScene();
+      return;
+    }
+
+    if (decision.route === 'route_to_validation') {
+      if (decision.requestApprovalApply) {
+        const applied = applyCurrentPreview();
+        if (!applied) {
+          assistantTitle = 'Rejected';
+          assistantDetail = reviewState.previewError ?? 'No staged preview could be applied.';
+          rebuildScene();
+        }
+        return;
+      }
+
+      if (decision.command) {
+        clearPreviewState();
+        reviewState = stageReviewPreview(reviewState, currentDocument, decision.command);
+        pendingAssistantCandidates = [];
+        if (decision.autoApply) {
+          const applied = applyCurrentPreview();
+          if (!applied) {
+            assistantTitle = 'Rejected';
+            assistantDetail = reviewState.previewError ?? 'The request could not be applied safely.';
+            rebuildScene();
+          }
+          return;
+        }
+      }
+    }
+
+    rebuildScene();
+  }
+
   function stagePreviewCommand() {
     traceRecorder?.recordInput('hud.preview-edit', {
       selectedEntityId: selectedEntityId ?? null,
@@ -295,10 +389,20 @@ export function createViewerApp(
       selectedEntityId: selectedEntityId ?? null,
       selectedSurfaceId: selectedSurfaceId ?? null
     });
-    if (previewParityFailure) return;
-    if (!hadPreview) return;
+    if (!hadPreview || previewParityFailure) return;
+    applyCurrentPreview({
+      stagedPolicyRevisionId,
+      activePolicyRevisionId: activePolicySnapshot.revisionId
+    });
+  }
+
+  function applyCurrentPreview(context?: { stagedPolicyRevisionId?: string; activePolicyRevisionId?: string }) {
+    if (previewParityFailure) return false;
+    if (!reviewState.previewCommand) return false;
+    const activePolicyRevisionId = context?.activePolicyRevisionId ?? resolveActivePolicySnapshot(currentDocument).revisionId;
+    const stagedPolicyRevisionId = context?.stagedPolicyRevisionId ?? reviewState.previewPolicyRevisionId;
     const result = applyStagedReviewPreview(reviewState, currentDocument, {
-      currentPolicyRevisionId: activePolicySnapshot.revisionId
+      currentPolicyRevisionId: activePolicyRevisionId
     });
     reviewState = result.state;
     previewParityFailure = null;
@@ -308,13 +412,13 @@ export function createViewerApp(
         traceRecorder?.recordZonePublish('runtime.policy_revision_drift', {
           reasonCode: PREVIEW_POLICY_DRIFT_CODE,
           stagedPolicyRevisionId: stagedPolicyRevisionId ?? null,
-          activePolicyRevisionId: activePolicySnapshot.revisionId,
+          activePolicyRevisionId: activePolicyRevisionId,
           nonCommit: true,
           guidance: 'Refresh catalog-backed suggestions and regenerate preview before applying.'
         });
       }
       rebuildScene();
-      return;
+      return false;
     }
 
     const before = currentDocument;
@@ -332,6 +436,7 @@ export function createViewerApp(
       selectedEntityId = undefined;
     }
     rebuildScene();
+    return true;
   }
 
   function undoLastCommand() {
@@ -401,6 +506,7 @@ export function createViewerApp(
     snapshotNotice = null;
     selectedEntityId = undefined;
     selectedSurfaceId = undefined;
+    pendingAssistantCandidates = [];
     clearPreviewState();
     rebuildScene();
   }
@@ -577,6 +683,25 @@ function describeRecoveryAction(action: SnapshotNotice['recoveryAction']): strin
       return 'Save a snapshot first';
     default:
       return 'Retry';
+  }
+}
+
+function formatAssistantStateLabel(decision: AssistantTurnDecision): string {
+  switch (decision.outcomeState) {
+    case 'clarified':
+      return 'Clarification needed';
+    case 'staged':
+      return 'Preview staged';
+    case 'review_required':
+      return 'Review required';
+    case 'applied':
+      return 'Applied';
+    case 'rejected':
+      return 'Rejected';
+    default: {
+      const exhaustive: never = decision.outcomeState;
+      return exhaustive;
+    }
   }
 }
 
