@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity, SurfaceKind } from '../domain/apartment-document';
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
+import { buildCatalogDiscoveryContext } from '../domain/catalog-discovery';
 import {
   defaultCatalogPolicySnapshot,
   evaluatePlannerUiCatalogParity,
@@ -115,7 +116,14 @@ export function createViewerApp(
     currentScene = built.scene;
     selectableObjects = built.selectableObjects;
     selectionContext = built.selectionContext;
+    const discoveryContext = buildCatalogDiscoveryContext(currentDocument, selectionContext);
     traceRecorder?.recordZonePublish('runtime.selection_context', selectionContext);
+    traceRecorder?.recordZonePublish('runtime.discovery_context', {
+      catalogRevision: discoveryContext.catalogRevision,
+      selection: discoveryContext.selection,
+      assetCount: discoveryContext.assets.length,
+      materialCount: discoveryContext.materials.length
+    });
     if (reviewState.previewError) {
       traceRecorder?.recordZonePublish('runtime.preview_error', { message: reviewState.previewError });
     }

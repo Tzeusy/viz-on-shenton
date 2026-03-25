@@ -10,6 +10,13 @@ export type SnapshotSource = 'seed' | 'manual' | 'autosave' | 'import';
 export type HistoryActor = 'assistant' | 'user' | 'runtime' | 'system';
 export type HistoryOutcomeStatus = 'accepted' | 'staged' | 'clarified' | 'rejected';
 export type CatalogEntryStatus = 'approved' | 'draft' | 'retired';
+export type CatalogLifecycleStatus = CatalogEntryStatus;
+
+export interface CatalogLifecycleMetadata {
+  status?: CatalogLifecycleStatus;
+  revision?: string;
+  catalogRevision?: string;
+}
 
 export interface Opening {
   id: string;
@@ -35,12 +42,16 @@ export interface AssetDiscoveryMetadata {
   styleTags: string[];
   aliases: string[];
   sizeEnvelope: 'compact' | 'standard' | 'large';
+  categories?: string[];
+  roomFitSpaceIds?: string[];
 }
 
 export interface MaterialDiscoveryMetadata {
   aliases: string[];
   styleTags: string[];
   colorTags: string[];
+  colorDescriptors?: string[];
+  textureDescriptors?: string[];
 }
 
 export interface MaterialDefinition {
@@ -54,6 +65,7 @@ export interface MaterialDefinition {
   compatibleSlots?: string[];
   provenance: CatalogProvenance;
   status: CatalogEntryStatus;
+  lifecycle?: CatalogLifecycleMetadata;
 }
 
 export interface Waypoint {
@@ -86,6 +98,7 @@ export interface AssetDefinition {
   placement: AssetPlacement;
   provenance: CatalogProvenance;
   status: CatalogEntryStatus;
+  lifecycle?: CatalogLifecycleMetadata;
 }
 
 export interface FinishSlotState {
@@ -200,6 +213,7 @@ export interface ResolveApartmentDocumentCompatibilityOptions {
 export interface MaterialCatalog {
   entries: MaterialDefinition[];
   surfaceDefaults: Partial<Record<SurfaceKind, string>>;
+  revision?: string;
 }
 
 export interface ApartmentDocument {
