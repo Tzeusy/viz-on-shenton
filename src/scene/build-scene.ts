@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ApartmentDocument, PointPx } from '../domain/apartment-document';
+import type { ApartmentDocument, PointPx, SurfaceKind } from '../domain/apartment-document';
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import { deriveApartmentGeometry, pxPointToWorld } from './apartment-geometry';
 import { createBaseMaterials } from './materials';
@@ -7,11 +7,14 @@ import type { RuntimeTargetIdentity } from './trace-harness';
 
 export interface ApartmentSceneBuildOptions {
   selectedEntityId?: string;
+  selectedSurfaceId?: string;
   previewCommand?: ApartmentCommand;
 }
 
 export interface ApartmentSelectionContext {
   selectedEntityId: string | null;
+  selectedSurfaceId: string | null;
+  selectedSurfaceKind: SurfaceKind | null;
   selectedAnchorSpaceId: string | null;
   selectedAssetId: string | null;
   selectedTargetIdentity: RuntimeTargetIdentity | null;
@@ -56,17 +59,39 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   const floorGeometry = new THREE.ExtrudeGeometry(shellShape, { depth: document.shell.floorThicknessM, bevelEnabled: false });
   floorGeometry.rotateX(-Math.PI / 2);
   const floorMesh = new THREE.Mesh(floorGeometry, materials.floor);
+  const floorSurface = findPrimarySurfaceByKind(document, 'floor');
+  floorMesh.userData = {
+    surfaceId: floorSurface?.id ?? null,
+    surfaceKind: floorSurface?.kind ?? null,
+    anchorSpaceId: floorSurface?.anchorSpaceId ?? null,
+    selected: floorSurface?.id === options.selectedSurfaceId
+  };
   floorMesh.name = 'surface:floor';
   floorMesh.position.y = -document.shell.floorThicknessM;
   floorMesh.receiveShadow = true;
+  applySurfaceSelectionVisualState(floorMesh, floorSurface?.id === options.selectedSurfaceId);
+  if (floorSurface) {
+    selectableObjects.push(floorMesh);
+  }
   scene.add(floorMesh);
 
   const shellGeometry = new THREE.ExtrudeGeometry(shellShape, { depth: document.shell.ceilingThicknessM, bevelEnabled: false });
   shellGeometry.rotateX(-Math.PI / 2);
   const ceilingMesh = new THREE.Mesh(shellGeometry, materials.ceiling);
+  const ceilingSurface = findPrimarySurfaceByKind(document, 'ceiling');
+  ceilingMesh.userData = {
+    surfaceId: ceilingSurface?.id ?? null,
+    surfaceKind: ceilingSurface?.kind ?? null,
+    anchorSpaceId: ceilingSurface?.anchorSpaceId ?? null,
+    selected: ceilingSurface?.id === options.selectedSurfaceId
+  };
   ceilingMesh.name = 'surface:ceiling';
   ceilingMesh.position.y = document.shell.wallHeightM;
   ceilingMesh.receiveShadow = true;
+  applySurfaceSelectionVisualState(ceilingMesh, ceilingSurface?.id === options.selectedSurfaceId);
+  if (ceilingSurface) {
+    selectableObjects.push(ceilingMesh);
+  }
   scene.add(ceilingMesh);
 
   const roomGroup = new THREE.Group();
@@ -134,6 +159,9 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   const selectedEntity = options.selectedEntityId
     ? document.entities.find((entity) => entity.id === options.selectedEntityId) ?? null
     : null;
+  const selectedSurface = options.selectedSurfaceId
+    ? document.surfaces.find((surface) => surface.id === options.selectedSurfaceId) ?? null
+    : null;
 
   return {
     scene,
@@ -143,11 +171,30 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
     previewObjects,
     selectionContext: {
       selectedEntityId: selectedEntity?.id ?? null,
-      selectedAnchorSpaceId: selectedEntity?.anchorSpaceId ?? null,
+      selectedSurfaceId: selectedSurface?.id ?? null,
+      selectedSurfaceKind: selectedSurface?.kind ?? null,
+      selectedAnchorSpaceId: selectedEntity?.anchorSpaceId ?? selectedSurface?.anchorSpaceId ?? null,
       selectedAssetId: selectedEntity?.assetId ?? null,
       selectedTargetIdentity: selectedEntity ? toRuntimeTargetIdentity(selectedEntity) : null
     } satisfies ApartmentSelectionContext
   };
+}
+
+function findPrimarySurfaceByKind(
+  document: ApartmentDocument,
+  kind: SurfaceKind
+): ApartmentDocument['surfaces'][number] | undefined {
+  return document.surfaces.find((surface) => surface.kind === kind);
+}
+
+function applySurfaceSelectionVisualState(mesh: THREE.Mesh, selected: boolean): void {
+  if (!selected) return;
+  const material = mesh.material;
+  if (Array.isArray(material)) return;
+  if (material instanceof THREE.MeshStandardMaterial) {
+    material.emissive.setHex(0x172554);
+    material.emissiveIntensity = 0.28;
+  }
 }
 
 function toRuntimeTargetIdentity(entity: Pick<ApartmentDocument['entities'][number], 'id' | 'anchorSpaceId' | 'assetId'>): RuntimeTargetIdentity {

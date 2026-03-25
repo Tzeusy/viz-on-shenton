@@ -108,6 +108,42 @@ describe('buildApartmentScene', () => {
 
     expect(built.selectionContext).toEqual({
       selectedEntityId: null,
+      selectedSurfaceId: null,
+      selectedSurfaceKind: null,
+      selectedAnchorSpaceId: null,
+      selectedAssetId: null,
+      selectedTargetIdentity: null
+    });
+  });
+
+  it('treats floor and ceiling surfaces as selectable runtime targets', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const floorSurfaceId = apartment.surfaces.find((surface) => surface.kind === 'floor')?.id;
+    expect(floorSurfaceId).toBeDefined();
+
+    const built = buildApartmentScene(apartment, {
+      selectedSurfaceId: floorSurfaceId
+    });
+    const floorMesh = built.scene.children.find((object) => object.name === 'surface:floor') as
+      | { userData?: Record<string, unknown> }
+      | undefined;
+    const ceilingMesh = built.scene.children.find((object) => object.name === 'surface:ceiling') as
+      | { userData?: Record<string, unknown> }
+      | undefined;
+
+    expect(floorMesh).toBeDefined();
+    expect(ceilingMesh).toBeDefined();
+    expect(built.selectableObjects).toContain(floorMesh);
+    expect(built.selectableObjects).toContain(ceilingMesh);
+    expect(floorMesh?.userData).toMatchObject({
+      surfaceId: floorSurfaceId,
+      surfaceKind: 'floor',
+      selected: true
+    });
+    expect(built.selectionContext).toEqual({
+      selectedEntityId: null,
+      selectedSurfaceId: floorSurfaceId,
+      selectedSurfaceKind: 'floor',
       selectedAnchorSpaceId: null,
       selectedAssetId: null,
       selectedTargetIdentity: null

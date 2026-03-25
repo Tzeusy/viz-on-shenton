@@ -1,0 +1,301 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import apartmentFixture from '../../public/data/apartment.json';
+import { validateApartmentDocument } from '../../src/domain/apartment-document';
+
+const runtimeState = vi.hoisted(() => ({
+  lastHudState: null as Record<string, unknown> | null,
+  lastRendererDomElement: null as
+    | {
+        dispatchPointerDown: (event: { clientX: number; clientY: number }) => void;
+      }
+    | null
+}));
+
+vi.mock('three', () => {
+  class Object3D {
+    userData: Record<string, unknown> = {};
+    parent: Object3D | null = null;
+    name = '';
+  }
+
+  class Scene extends Object3D {}
+
+  class Vector2 {
+    constructor(public x = 0, public y = 0) {}
+  }
+
+  class Vector3 {
+    constructor(public x = 0, public y = 0, public z = 0) {}
+
+    copy(other: Vector3): this {
+      this.x = other.x;
+      this.y = other.y;
+      this.z = other.z;
+      return this;
+    }
+  }
+
+  class PerspectiveCamera {
+    position = new Vector3();
+    aspect = 1;
+
+    updateProjectionMatrix(): void {}
+  }
+
+  class Raycaster {
+    setFromCamera(): void {}
+
+    intersectObjects(objects: Object3D[]): Array<{ object: Object3D }> {
+      return objects[0] ? [{ object: objects[0] }] : [];
+    }
+  }
+
+  class WebGLRenderer {
+    domElement: {
+      addEventListener: (event: string, handler: (event: { clientX: number; clientY: number }) => void) => void;
+      removeEventListener: (event: string) => void;
+      getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+      dispatchPointerDown: (event: { clientX: number; clientY: number }) => void;
+    };
+    shadowMap = { enabled: false };
+
+    constructor() {
+      const listeners = new Map<string, (event: { clientX: number; clientY: number }) => void>();
+      this.domElement = {
+        addEventListener(event, handler) {
+          listeners.set(event, handler);
+        },
+        removeEventListener(event) {
+          listeners.delete(event);
+        },
+        getBoundingClientRect() {
+          return { left: 0, top: 0, width: 200, height: 120 };
+        },
+        dispatchPointerDown(event) {
+          listeners.get('pointerdown')?.(event);
+        }
+      };
+      runtimeState.lastRendererDomElement = this.domElement;
+    }
+
+    setPixelRatio(): void {}
+
+    setSize(): void {}
+
+    render(): void {}
+
+    dispose(): void {}
+  }
+
+  return {
+    Object3D,
+    Scene,
+    Vector2,
+    Vector3,
+    PerspectiveCamera,
+    Raycaster,
+    WebGLRenderer
+  };
+});
+
+vi.mock('three/examples/jsm/controls/OrbitControls.js', () => {
+  class OrbitControls {
+    target = { copy() {} };
+    enableDamping = false;
+    maxPolarAngle = 0;
+    minDistance = 0;
+    maxDistance = 0;
+
+    update(): void {}
+
+    dispose(): void {}
+  }
+
+  return { OrbitControls };
+});
+
+vi.mock('../../src/scene/build-scene', async () => {
+  const THREE = await import('three');
+
+  return {
+    buildApartmentScene(document: { surfaces: Array<{ id: string; kind: string; anchorSpaceId?: string }> }, options = {}) {
+      const typedOptions = options as { selectedEntityId?: string; selectedSurfaceId?: string };
+      const floorSurface = document.surfaces.find((surface) => surface.kind === 'floor') ?? null;
+      const floorProxy = new THREE.Object3D();
+      floorProxy.userData = floorSurface ? { surfaceId: floorSurface.id } : {};
+      floorProxy.name = 'surface:floor';
+      const selectedSurface = typedOptions.selectedSurfaceId
+        ? document.surfaces.find((surface) => surface.id === typedOptions.selectedSurfaceId) ?? null
+        : null;
+
+      return {
+        scene: new THREE.Scene(),
+        derived: {},
+        entityObjects: new Map<string, unknown>(),
+        selectableObjects: floorSurface ? [floorProxy] : [],
+        previewObjects: [],
+        selectionContext: {
+          selectedEntityId: typedOptions.selectedEntityId ?? null,
+          selectedSurfaceId: selectedSurface?.id ?? null,
+          selectedSurfaceKind: (selectedSurface?.kind as string | null) ?? null,
+          selectedAnchorSpaceId: selectedSurface?.anchorSpaceId ?? null,
+          selectedAssetId: null,
+          selectedTargetIdentity: null
+        }
+      };
+    }
+  };
+});
+
+vi.mock('../../src/ui/hud', () => ({
+  renderHud(_container: unknown, _document: unknown, state: Record<string, unknown>) {
+    runtimeState.lastHudState = state;
+  }
+}));
+
+vi.mock('../../src/scene/scene-lifecycle', () => ({
+  disconnectScene() {
+    return {
+      objectCount: 0,
+      geometryCount: 0,
+      materialCount: 0,
+      textureCount: 0,
+      releasedObjects: 0,
+      skippedObjects: 0
+    };
+  }
+}));
+
+class FakeElement {
+  className = '';
+  clientWidth = 320;
+  clientHeight = 200;
+  children: unknown[] = [];
+
+  replaceChildren(...children: unknown[]): void {
+    this.children = children;
+  }
+
+  appendChild(child: unknown): void {
+    this.children.push(child);
+  }
+}
+
+class FakeActionButton {
+  private onClick: (() => void) | null = null;
+
+  addEventListener(event: string, handler: () => void): void {
+    if (event === 'click') {
+      this.onClick = handler;
+    }
+  }
+
+  click(): void {
+    this.onClick?.();
+  }
+}
+
+class FakeHudContainer {
+  private readonly buttons = new Map<string, FakeActionButton>();
+
+  constructor(actions: string[]) {
+    for (const action of actions) {
+      this.buttons.set(action, new FakeActionButton());
+    }
+  }
+
+  querySelector(selector: string): FakeActionButton | null {
+    const match = selector.match(/\[data-action="([^"]+)"\]/);
+    if (!match) return null;
+    return this.buttons.get(match[1]) ?? null;
+  }
+
+  click(action: string): void {
+    this.buttons.get(action)?.click();
+  }
+}
+
+beforeEach(() => {
+  runtimeState.lastHudState = null;
+  runtimeState.lastRendererDomElement = null;
+
+  const fakeWindow = {
+    devicePixelRatio: 1,
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {}
+  };
+
+  const fakeDocument = {
+    createElement() {
+      return new FakeElement();
+    }
+  };
+
+  Object.assign(globalThis, {
+    window: fakeWindow,
+    document: fakeDocument
+  });
+});
+
+describe('createViewerApp surface targeting', () => {
+  it('blocks preview staging for a selected surface target and emits HUD/trace context', async () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const root = new FakeElement();
+    const hud = new FakeHudContainer([
+      'preview-edit',
+      'apply-edit',
+      'undo-last',
+      'redo-last',
+      'clear-selection',
+      'recenter-camera'
+    ]);
+    const inputs: Array<{ type: string; payload: Record<string, unknown> | undefined }> = [];
+    const publishes: Array<{ zone: string; payload: Record<string, unknown> }> = [];
+
+    const traceRecorder = {
+      recordInput(type: string, payload?: Record<string, unknown>) {
+        inputs.push({ type, payload });
+      },
+      recordZonePublish(zone: string, payload: Record<string, unknown>) {
+        publishes.push({ zone, payload });
+      },
+      recordTiming() {},
+      recordMutation() {}
+    };
+
+    const { createViewerApp } = await import('../../src/app/create-viewer-app');
+    const app = createViewerApp(root as unknown as HTMLElement, hud as unknown as HTMLElement, apartment, { traceRecorder });
+
+    runtimeState.lastRendererDomElement?.dispatchPointerDown({ clientX: 36, clientY: 22 });
+    hud.click('preview-edit');
+
+    const floorSurfaceId = apartment.surfaces.find((surface) => surface.kind === 'floor')?.id;
+    const pointerInput = inputs.find((entry) => entry.type === 'viewport.pointerdown');
+    const previewInput = inputs.find((entry) => entry.type === 'hud.preview-edit');
+    const previewError = publishes.find((entry) => entry.zone === 'runtime.preview_error');
+    const selectionContext = publishes
+      .filter((entry) => entry.zone === 'runtime.selection_context')
+      .at(-1)?.payload as { selectedSurfaceId?: string } | undefined;
+
+    expect(floorSurfaceId).toBeDefined();
+    expect(pointerInput?.payload?.selectedSurfaceId).toBe(floorSurfaceId);
+    expect(previewInput?.payload?.selectedSurfaceId).toBe(floorSurfaceId);
+    expect(previewError?.payload?.message).toBe(
+      'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
+    );
+    expect(selectionContext?.selectedSurfaceId).toBe(floorSurfaceId);
+    expect(runtimeState.lastHudState?.previewTitle).toBe('Preview blocked');
+    expect(runtimeState.lastHudState?.previewDetail).toBe(
+      'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
+    );
+    expect(runtimeState.lastHudState?.selectedEntityName).toBe('Surface Floor');
+
+    app.dispose();
+  });
+});

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
+import type { ApartmentDocument, ApartmentEntity, SurfaceKind } from '../domain/apartment-document';
 import { applyApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
 import {
   defaultCatalogPolicySnapshot,
@@ -50,12 +50,15 @@ export function createViewerApp(
   const traceRecorder = options.traceRecorder;
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
   let selectedEntityId: string | undefined;
+  let selectedSurfaceId: string | undefined;
   let reviewState = createReviewFlowState();
   let previewParityFailure: PlannerUiParityFailure | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
   let selectionContext: ApartmentSelectionContext = {
     selectedEntityId: null,
+    selectedSurfaceId: null,
+    selectedSurfaceKind: null,
     selectedAnchorSpaceId: null,
     selectedAssetId: null,
     selectedTargetIdentity: null
@@ -96,9 +99,17 @@ export function createViewerApp(
         staleEntityId: selectedEntityId
       });
     }
+    if (selectedSurfaceId && !currentDocument.surfaces.some((surface) => surface.id === selectedSurfaceId)) {
+      recoverStaleTarget({
+        message: `Selected surface ${selectedSurfaceId} is no longer available. Re-select a surface before staging another preview.`,
+        staleSurfaceId: selectedSurfaceId,
+        reason: 'surface_target_missing'
+      });
+    }
     disconnectScene(currentScene);
     const built = buildApartmentScene(currentDocument, {
       selectedEntityId,
+      selectedSurfaceId,
       previewCommand: reviewState.previewCommand
     });
     currentScene = built.scene;
@@ -115,14 +126,25 @@ export function createViewerApp(
     const selectedEntity = selectionContext.selectedEntityId
       ? currentDocument.entities.find((entity) => entity.id === selectionContext.selectedEntityId) ?? null
       : null;
+    const selectedSurface = selectionContext.selectedSurfaceId
+      ? currentDocument.surfaces.find((surface) => surface.id === selectionContext.selectedSurfaceId) ?? null
+      : null;
     const previewLabel = reviewState.previewCommand ? describeCommand(reviewState.previewCommand, currentDocument) : null;
+    const selectedTargetName = selectedEntity
+      ? describeEntityTitle(currentDocument, selectedEntity)
+      : selectedSurface
+        ? `Surface ${formatSurfaceKind(selectedSurface.kind)}`
+        : 'Nothing selected';
+    const selectedTargetDetail = selectedEntity
+      ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
+      : selectedSurface
+        ? `${selectedSurface.id}${selectedSurface.anchorSpaceId ? ` in ${selectedSurface.anchorSpaceId}` : ''}`
+        : 'Click a furniture proxy or editable surface in the viewport to target future edits.';
 
     const hudState: HudState = {
       activeModeLabel: previewParityFailure ? 'Parity mismatch (non-commit)' : reviewState.previewCommand ? 'Preview staged' : 'Editor ready',
-      selectedEntityName: selectedEntity ? describeEntityTitle(currentDocument, selectedEntity) : 'Nothing selected',
-      selectedEntityDetail: selectedEntity
-        ? `${selectedEntity.id} in ${selectionContext.selectedAnchorSpaceId ?? 'unknown space'}`
-        : 'Click a furniture proxy in the viewport to target future edits.',
+      selectedEntityName: selectedTargetName,
+      selectedEntityDetail: selectedTargetDetail,
       previewTitle: previewParityFailure
         ? 'Parity mismatch (non-commit)'
         : reviewState.previewError
@@ -133,6 +155,8 @@ export function createViewerApp(
         ? 'Preview objects are transient. Apply to commit through the deterministic command layer.'
         : previewParityFailure
           ? 'No changes were committed because planner/UI catalog policy parity failed for this request cycle.'
+          : selectedSurface
+            ? 'Surface target selected. Surface preview commands are not yet enabled in this runtime scaffold.'
           : reviewState.redoStack.length > 0
             ? 'Redo is available until a new commit diverges from the undone branch.'
           : 'Every runtime edit path is intended to flow through canonical document commands.'
@@ -148,15 +172,19 @@ export function createViewerApp(
     bindHudAction('recenter-camera', recenterCamera);
   }
 
-  function recoverStaleTarget(input: { message: string; staleEntityId?: string; reason?: string }) {
+  function recoverStaleTarget(input: { message: string; staleEntityId?: string; staleSurfaceId?: string; reason?: string }) {
     if (input.staleEntityId && selectedEntityId === input.staleEntityId) {
       selectedEntityId = undefined;
+    }
+    if (input.staleSurfaceId && selectedSurfaceId === input.staleSurfaceId) {
+      selectedSurfaceId = undefined;
     }
     clearPreviewState();
     reviewState = { ...reviewState, previewError: input.message };
     traceRecorder?.recordZonePublish('runtime.stale_target_recovery', {
       reason: input.reason ?? 'target_identity_mismatch',
       staleEntityId: input.staleEntityId ?? null,
+      staleSurfaceId: input.staleSurfaceId ?? null,
       message: input.message
     });
   }
@@ -171,8 +199,21 @@ export function createViewerApp(
   }
 
   function stagePreviewCommand() {
-    traceRecorder?.recordInput('hud.preview-edit', { selectedEntityId: selectedEntityId ?? null });
+    traceRecorder?.recordInput('hud.preview-edit', {
+      selectedEntityId: selectedEntityId ?? null,
+      selectedSurfaceId: selectedSurfaceId ?? null
+    });
     clearPreviewState();
+    if (selectedSurfaceId && !selectedEntityId) {
+      reviewState = stageReviewPreview(
+        reviewState,
+        currentDocument,
+        undefined,
+        'Surface target selected. Surface previews are not yet enabled in this runtime scaffold.'
+      );
+      rebuildScene();
+      return;
+    }
     const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId);
     if (previewDerivation.status === 'error') {
       reviewState = stageReviewPreview(reviewState, currentDocument, undefined, previewDerivation.errorMessage);
@@ -199,7 +240,8 @@ export function createViewerApp(
     traceRecorder?.recordInput('hud.apply-edit', {
       hasPreviewCommand: hadPreview,
       hasParityFailure: Boolean(previewParityFailure),
-      selectedEntityId: selectedEntityId ?? null
+      selectedEntityId: selectedEntityId ?? null,
+      selectedSurfaceId: selectedSurfaceId ?? null
     });
     if (previewParityFailure) return;
     if (!hadPreview) return;
@@ -215,6 +257,7 @@ export function createViewerApp(
     currentDocument = result.document;
     traceRecorder?.recordMutation(result.committedCommand, before, currentDocument);
     selectedEntityId = extractAffectedEntityId(result.committedCommand) ?? selectedEntityId;
+    selectedSurfaceId = undefined;
     rebuildScene();
   }
 
@@ -266,6 +309,7 @@ export function createViewerApp(
   function clearSelection() {
     traceRecorder?.recordInput('hud.clear-selection');
     selectedEntityId = undefined;
+    selectedSurfaceId = undefined;
     clearPreviewState();
     rebuildScene();
   }
@@ -292,12 +336,14 @@ export function createViewerApp(
     raycaster.setFromCamera(pointer, camera);
 
     const intersection = raycaster.intersectObjects(selectableObjects, false)[0];
-    const entityId = intersection ? findEntityId(intersection.object) : undefined;
+    const selection = intersection ? findSelectionTarget(intersection.object) : undefined;
     traceRecorder?.recordInput('viewport.pointerdown', {
       normalizedPointer: { x: pointer.x, y: pointer.y },
-      selectedEntityId: entityId ?? null
+      selectedEntityId: selection?.entityId ?? null,
+      selectedSurfaceId: selection?.surfaceId ?? null
     });
-    selectedEntityId = entityId;
+    selectedEntityId = selection?.entityId;
+    selectedSurfaceId = selection?.surfaceId;
     clearPreviewState();
     rebuildScene();
   }
@@ -588,15 +634,25 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
   return `Remove ${entity ? describeEntityTitle(document, entity) : command.entityId} from the current layout.`;
 }
 
-function findEntityId(object: THREE.Object3D): string | undefined {
+function formatSurfaceKind(kind: SurfaceKind): string {
+  return kind
+    .split('_')
+    .map((segment) => segment.slice(0, 1).toUpperCase() + segment.slice(1))
+    .join(' ');
+}
+
+function findSelectionTarget(object: THREE.Object3D): { entityId?: string; surfaceId?: string } | undefined {
   let current: THREE.Object3D | null = object;
   while (current) {
     const targetIdentityEntityId = current.userData.targetIdentity?.entityId;
     if (typeof targetIdentityEntityId === 'string') {
-      return targetIdentityEntityId;
+      return { entityId: targetIdentityEntityId };
     }
     if (typeof current.userData.entityId === 'string') {
-      return current.userData.entityId as string;
+      return { entityId: current.userData.entityId as string };
+    }
+    if (typeof current.userData.surfaceId === 'string') {
+      return { surfaceId: current.userData.surfaceId as string };
     }
     current = current.parent;
   }
