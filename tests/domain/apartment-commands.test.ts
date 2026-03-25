@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import apartmentFixture from '../../public/data/apartment.json';
 import { validateApartmentDocument } from '../../src/domain/apartment-document';
 import {
+  APARTMENT_COMMAND_VALIDATION_CODES,
+  ApartmentCommandValidationError,
   applyApartmentCommand,
+  validateApartmentCommand,
+  validateApartmentCommandBatch,
   undoLastApartmentCommand,
   type ApartmentCommand
 } from '../../src/domain/apartment-commands';
@@ -43,24 +47,46 @@ describe('applyApartmentCommand', () => {
 
   it('rejects placements outside the apartment shell', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
-
-    expect(() =>
+    try {
       applyApartmentCommand(
         apartment,
         makeAddSofaCommand({ positionM: { x: 10, z: 10 } })
-      )
-    ).toThrow('outside the apartment shell');
+      );
+      expect.fail('expected command rejection');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApartmentCommandValidationError);
+      if (!(error instanceof ApartmentCommandValidationError)) throw error;
+      expect(error.payload).toMatchObject({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.outsideShell,
+        stage: 'constraint',
+        summary: expect.stringContaining('outside the apartment shell'),
+        entityId: 'entity-sofa-1',
+        commandType: 'add_entity'
+      });
+    }
   });
 
   it('rejects placements that block an opening clearance zone', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
-
-    expect(() =>
+    try {
       applyApartmentCommand(
         apartment,
         makeAddSofaCommand({ positionM: { x: 7.07, z: -3.18 } })
-      )
-    ).toThrow('blocked opening clearance');
+      );
+      expect.fail('expected command rejection');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApartmentCommandValidationError);
+      if (!(error instanceof ApartmentCommandValidationError)) throw error;
+      expect(error.payload).toMatchObject({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.openingClearanceViolation,
+        stage: 'constraint',
+        summary: expect.stringContaining('blocked opening clearance'),
+        entityId: 'entity-sofa-1',
+        spaceId: 'space-living-dining',
+        openingId: 'opening-entry',
+        commandType: 'add_entity'
+      });
+    }
   });
 
   it('supports transform, material, remove, and undo', () => {
@@ -100,13 +126,116 @@ describe('applyApartmentCommand', () => {
   it('rejects slot overrides that are not declared on the selected asset', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
     const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
-
-    expect(() =>
+    try {
       applyApartmentCommand(withEntity, {
         type: 'update_entity_material',
         entityId: 'entity-sofa-1',
         materialOverrides: [{ slot: 'unknown-slot', colorHex: '#ff0000' }]
-      })
-    ).toThrow('does not support finish slot');
+      });
+      expect.fail('expected command rejection');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApartmentCommandValidationError);
+      if (!(error instanceof ApartmentCommandValidationError)) throw error;
+      expect(error.payload).toMatchObject({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.unsupportedFinishSlot,
+        stage: 'policy',
+        commandType: 'update_entity_material',
+        assetId: 'asset-sofa-2seat',
+        surfaceId: 'unknown-slot'
+      });
+    }
+  });
+
+  it('returns stable schema payloads for unsupported command family', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const result = validateApartmentCommand(apartment, { type: 'batch_apply' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors[0]).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.unsupportedCommandFamily,
+      stage: 'schema',
+      commandType: 'batch_apply'
+    });
+  });
+
+  it('returns schema-stage payload when required fields are missing', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const result = validateApartmentCommand(apartment, {
+      type: 'update_entity_transform',
+      entityId: 'entity-sofa-1'
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors[0]).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.missingRequiredField,
+      stage: 'schema',
+      commandType: 'update_entity_transform',
+      field: 'patch'
+    });
+  });
+
+  it('rejects transform patch arrays as schema-invalid objects', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const result = validateApartmentCommand(apartment, {
+      type: 'update_entity_transform',
+      entityId: 'entity-sofa-1',
+      patch: []
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors[0]).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.missingRequiredField,
+      stage: 'schema',
+      commandType: 'update_entity_transform',
+      field: 'patch'
+    });
+  });
+
+  it('orders batch validation errors deterministically by stage then command index', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const result = validateApartmentCommandBatch(apartment, [
+      {
+        type: 'update_entity_material',
+        entityId: 'entity-missing',
+        materialOverrides: []
+      },
+      {
+        type: 'update_entity_transform',
+        entityId: 'entity-missing-2'
+      }
+    ]);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toHaveLength(2);
+    expect(result.errors[0]).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.missingRequiredField,
+      stage: 'schema',
+      commandIndex: 1
+    });
+    expect(result.errors[1]).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.unknownEntity,
+      stage: 'existence',
+      commandIndex: 0,
+      entityId: 'entity-missing'
+    });
+  });
+
+  it('supports rendering rejection messaging from structured payloads only', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const result = validateApartmentCommand(apartment, {
+      type: 'remove_entity',
+      entityId: 'entity-not-present'
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    const [first] = result.errors;
+    const message = `${first.stage}:${first.code} ${first.summary}`;
+    expect(message).toContain('existence:validation.existence.entity_not_found');
+    expect(message).toContain('entity-not-present');
   });
 });
