@@ -16,6 +16,18 @@ export interface ViewerAppOptions {
   captureTimingEvents?: boolean;
 }
 
+export type PreviewDerivationResult =
+  | {
+      status: 'success';
+      command: ApartmentCommand;
+      staleContext?: false;
+    }
+  | {
+      status: 'error';
+      errorMessage: string;
+      staleContext?: boolean;
+    };
+
 export function createViewerApp(
   root: HTMLElement,
   hud: HTMLElement,
@@ -141,15 +153,20 @@ export function createViewerApp(
   function stagePreviewCommand() {
     traceRecorder?.recordInput('hud.preview-edit', { selectedEntityId: selectedEntityId ?? null });
     clearPreviewState();
-    previewCommand = derivePreviewCommand(currentDocument, selectedEntityId);
-    previewApplyGuard = previewCommand ? capturePreviewApplyGuard(currentDocument, previewCommand) : undefined;
-    if (!previewCommand) {
-      previewError = selectedEntityId
-        ? 'No safe deterministic preview was found for the current selection.'
-        : 'No safe deterministic add preview was found for the current apartment state.';
+    const previewDerivation = derivePreviewForContext(currentDocument, selectedEntityId);
+    if (previewDerivation.status === 'error') {
+      previewError = previewDerivation.errorMessage;
+      if (previewDerivation.staleContext) {
+        selectedEntityId = undefined;
+      }
       rebuildScene();
       return;
     }
+    previewCommand = previewDerivation.command;
+    if (previewDerivation.staleContext) {
+      selectedEntityId = undefined;
+    }
+    previewApplyGuard = capturePreviewApplyGuard(currentDocument, previewCommand);
 
     rebuildScene();
   }
@@ -283,6 +300,40 @@ function derivePreviewCommand(document: ApartmentDocument, selectedEntityId?: st
     return deriveSelectedEntityPreview(document, selectedEntityId);
   }
   return deriveAddEntityPreview(document);
+}
+
+export function derivePreviewForContext(
+  document: ApartmentDocument,
+  selectedEntityId?: string
+): PreviewDerivationResult {
+  if (selectedEntityId) {
+    const selectedEntityExists = document.entities.some((entity) => entity.id === selectedEntityId);
+    if (!selectedEntityExists) {
+      return {
+        status: 'error',
+        staleContext: true,
+        errorMessage:
+          'Selection context is stale. Re-select the intended object and re-preview before applying.'
+      };
+    }
+  }
+
+  const command = derivePreviewCommand(document, selectedEntityId);
+  if (command) {
+    return { status: 'success', command };
+  }
+
+  if (selectedEntityId) {
+    return {
+      status: 'error',
+      errorMessage: 'No safe deterministic preview was found for the current selection.'
+    };
+  }
+
+  return {
+    status: 'error',
+    errorMessage: 'No safe deterministic add preview was found for the current apartment state.'
+  };
 }
 
 function deriveSelectedEntityPreview(document: ApartmentDocument, selectedEntityId: string): ApartmentCommand | undefined {

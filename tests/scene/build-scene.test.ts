@@ -114,16 +114,30 @@ describe('buildApartmentScene', () => {
     });
   });
 
-  it('preserves canonical target identity across rebuild/reload for the same selected entity', () => {
+  it('preserves canonical identity semantics across serialize and reload scene rebuilds', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
     const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+    const selectedEntityId = 'entity-sofa-1';
 
-    const first = buildApartmentScene(withEntity, { selectedEntityId: 'entity-sofa-1' });
-    const reloaded = buildApartmentScene(structuredClone(withEntity), { selectedEntityId: 'entity-sofa-1' });
+    const initialBuild = buildApartmentScene(withEntity, { selectedEntityId });
+    const reloadedDocument = JSON.parse(JSON.stringify(withEntity));
+    const reloadedBuild = buildApartmentScene(reloadedDocument, { selectedEntityId });
 
-    expect(first.selectionContext.selectedTargetIdentity).toEqual(reloaded.selectionContext.selectedTargetIdentity);
-    expect(first.entityObjects.get('entity-sofa-1')?.userData.targetIdentity).toEqual(
-      reloaded.entityObjects.get('entity-sofa-1')?.userData.targetIdentity
-    );
+    const initialSelectedObject = initialBuild.entityObjects.get(selectedEntityId);
+    const reloadedSelectedObject = reloadedBuild.entityObjects.get(selectedEntityId);
+
+    expect(initialSelectedObject?.userData).toMatchObject({
+      entityId: selectedEntityId,
+      anchorSpaceId: 'space-living-dining',
+      assetId: 'asset-sofa-2seat',
+      selected: true
+    });
+    expect(reloadedSelectedObject?.userData).toMatchObject({
+      entityId: selectedEntityId,
+      anchorSpaceId: 'space-living-dining',
+      assetId: 'asset-sofa-2seat',
+      selected: true
+    });
+    expect(initialBuild.selectionContext).toEqual(reloadedBuild.selectionContext);
   });
 });
