@@ -151,34 +151,58 @@ export interface ApartmentDocument {
   history?: ApartmentHistoryEntry[];
 }
 
+export type ApartmentDocumentLoadDecision = 'accept-as-is' | 'apply-migration' | 'reject-incompatible';
+
+export interface ApartmentDocumentCompatibilityOutcome {
+  decision: ApartmentDocumentLoadDecision;
+  sourceSchemaVersion: string;
+  targetSchemaVersion?: string;
+  migrationId?: string;
+  reason?: string;
+}
+
+export interface ApartmentDocumentResolution {
+  document: ApartmentDocument | null;
+  outcome: ApartmentDocumentCompatibilityOutcome;
+}
+
 const MIGRATION_TIMESTAMP_ISO = '2026-01-01T00:00:00.000Z';
+const LEGACY_TO_CURRENT_MIGRATION_ID = `schema-${LEGACY_SCHEMA_VERSION}-to-${CURRENT_SCHEMA_VERSION}`;
 const SNAPSHOT_SOURCE_VALUES = new Set<SnapshotSource>(['seed', 'manual', 'autosave', 'import']);
 const SURFACE_KIND_VALUES = new Set<SurfaceKind>(['floor', 'wall', 'ceiling', 'countertop', 'built_in']);
 
 export function validateApartmentDocument(document: unknown): ApartmentDocument {
-  const migrated = migrateApartmentDocument(document);
-  assertApartmentDocument(migrated);
-  return migrated;
+  const resolution = resolveApartmentDocument(document);
+  if (!resolution.document) {
+    throw new Error(resolution.outcome.reason ?? 'Apartment document is incompatible');
+  }
+  return resolution.document;
 }
 
-function migrateApartmentDocument(document: unknown): ApartmentDocument {
+export function resolveApartmentDocument(document: unknown): ApartmentDocumentResolution {
   if (!document || typeof document !== 'object') {
-    throw new Error('Apartment document must be an object');
+    return rejectedResolution('unknown', 'Apartment document must be an object');
   }
 
   const candidate = document as Partial<ApartmentDocument> & { schemaVersion?: string };
   if (!candidate.schemaVersion) {
-    throw new Error('schemaVersion is required');
+    return rejectedResolution('unknown', 'schemaVersion is required');
   }
 
   if (candidate.schemaVersion === CURRENT_SCHEMA_VERSION) {
-    const current = structuredClone(candidate) as ApartmentDocument;
-    assertApartmentDocument(current);
-    return current;
+    return tryValidateResolution(
+      structuredClone(candidate) as ApartmentDocument,
+      {
+        decision: 'accept-as-is',
+        sourceSchemaVersion: CURRENT_SCHEMA_VERSION,
+        targetSchemaVersion: CURRENT_SCHEMA_VERSION
+      }
+    );
   }
 
   if (candidate.schemaVersion !== LEGACY_SCHEMA_VERSION) {
-    throw new Error(
+    return rejectedResolution(
+      String(candidate.schemaVersion),
       `Unsupported schemaVersion ${String(candidate.schemaVersion)}. Compatible versions: ${LEGACY_SCHEMA_VERSION}, ${CURRENT_SCHEMA_VERSION}`
     );
   }
@@ -199,6 +223,68 @@ function migrateApartmentDocument(document: unknown): ApartmentDocument {
       inverse?: ApartmentHistoryEntry['inverse'];
     }>;
   };
+
+  const migrated = migrateLegacyToCurrentDocument(legacy);
+  return tryValidateResolution(migrated, {
+    decision: 'apply-migration',
+    sourceSchemaVersion: LEGACY_SCHEMA_VERSION,
+    targetSchemaVersion: CURRENT_SCHEMA_VERSION,
+    migrationId: LEGACY_TO_CURRENT_MIGRATION_ID
+  });
+}
+
+function rejectedResolution(schemaVersion: string, reason: string): ApartmentDocumentResolution {
+  return {
+    document: null,
+    outcome: {
+      decision: 'reject-incompatible',
+      sourceSchemaVersion: schemaVersion,
+      reason
+    }
+  };
+}
+
+function tryValidateResolution(
+  document: ApartmentDocument,
+  baseOutcome: Omit<ApartmentDocumentCompatibilityOutcome, 'reason'>
+): ApartmentDocumentResolution {
+  try {
+    assertApartmentDocument(document);
+    return {
+      document,
+      outcome: baseOutcome
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Apartment document validation failed';
+    return {
+      document: null,
+      outcome: {
+        decision: 'reject-incompatible',
+        sourceSchemaVersion: baseOutcome.sourceSchemaVersion,
+        targetSchemaVersion: baseOutcome.targetSchemaVersion,
+        migrationId: baseOutcome.migrationId,
+        reason
+      }
+    };
+  }
+}
+
+function migrateLegacyToCurrentDocument(legacy: {
+  apartmentId?: string;
+  metadata?: ApartmentDocument['metadata'];
+  shell?: ApartmentDocument['shell'];
+  spaces?: ApartmentDocument['spaces'];
+  surfaces?: unknown[];
+  entities?: Array<Omit<ApartmentEntity, 'materialOverrides'> & { materialOverrides?: FinishSlotState[] }>;
+  constraints?: ApartmentDocument['constraints'];
+  materialCatalog?: ApartmentDocument['materialCatalog'];
+  assetCatalog?: Array<Omit<AssetDefinition, 'finishSlots'> & { finishSlots?: string[] }>;
+  waypoints?: ApartmentDocument['waypoints'];
+  history?: Array<Partial<ApartmentHistoryEntry> & {
+    command?: ApartmentHistoryEntry['command'];
+    inverse?: ApartmentHistoryEntry['inverse'];
+  }>;
+}): ApartmentDocument {
   const inferredFinishSlotsByAssetId = collectLegacyAssetFinishSlots(legacy.entities, legacy.history);
 
   return {
@@ -286,6 +372,10 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     throw new Error(`snapshot.source must be one of ${Array.from(SNAPSHOT_SOURCE_VALUES).join(', ')}`);
   }
   if (!candidate.snapshot?.capturedAtIso) throw new Error('snapshot.capturedAtIso is required');
+  assertIsoTimestamp(candidate.snapshot.capturedAtIso, 'snapshot.capturedAtIso');
+  if (candidate.snapshot.parentSnapshotId && candidate.snapshot.parentSnapshotId === candidate.snapshot.snapshotId) {
+    throw new Error('snapshot.parentSnapshotId must differ from snapshot.snapshotId');
+  }
 
   if (!candidate.metadata?.name) throw new Error('metadata.name is required');
   if (typeof candidate.metadata?.targetAreaM2 !== 'number') {
@@ -299,15 +389,19 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     throw new Error('spaces must contain at least one item');
   }
 
+  const openingIds = new Set<string>();
   for (const opening of candidate.shell.openings) {
     if (!opening.id) throw new Error('opening.id is required');
+    assertUniqueId(openingIds, opening.id, 'opening');
     if (opening.startRatio >= opening.endRatio) {
       throw new Error(`opening ${opening.id} must have startRatio < endRatio`);
     }
   }
 
+  const spaceIds = new Set<string>();
   for (const space of candidate.spaces) {
     if (!space.id) throw new Error('space.id is required');
+    assertUniqueId(spaceIds, space.id, 'space');
     if (!space.name) throw new Error('space.name is required');
     if (!Array.isArray(space.polygonPx) || space.polygonPx.length < 3) {
       throw new Error(`space ${space.id} must contain at least 3 polygon points`);
@@ -315,16 +409,53 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   }
 
   if (!Array.isArray(candidate.surfaces)) throw new Error('surfaces must be an array');
+  const surfaceIds = new Set<string>();
   for (const surface of candidate.surfaces) {
     if (!surface.id) throw new Error('surface.id is required');
+    assertUniqueId(surfaceIds, surface.id, 'surface');
     if (!surface.kind) throw new Error(`surface ${surface.id} kind is required`);
     if (!SURFACE_KIND_VALUES.has(surface.kind)) {
       throw new Error(`surface ${surface.id} kind must be one of ${Array.from(SURFACE_KIND_VALUES).join(', ')}`);
+    }
+    if (surface.anchorSpaceId && !spaceIds.has(surface.anchorSpaceId)) {
+      throw new Error(`surface ${surface.id} anchorSpaceId ${surface.anchorSpaceId} not found in spaces`);
     }
     if (!Array.isArray(surface.finishState)) throw new Error(`surface ${surface.id} finishState must be an array`);
     for (const slotState of surface.finishState) {
       assertFinishSlotState(slotState, `surface ${surface.id}`);
     }
+  }
+
+  const materialIds = new Set<string>();
+  if (candidate.materialCatalog) {
+    if (!candidate.materialCatalog.floor?.id) {
+      throw new Error('materialCatalog.floor.id is required');
+    }
+    if (!candidate.materialCatalog.floor?.baseColorTextureUri) {
+      throw new Error('materialCatalog.floor.baseColorTextureUri is required');
+    }
+    if (!candidate.materialCatalog.wall?.id) {
+      throw new Error('materialCatalog.wall.id is required');
+    }
+    if (!candidate.materialCatalog.wall?.baseColorTextureUri) {
+      throw new Error('materialCatalog.wall.baseColorTextureUri is required');
+    }
+    if (!candidate.materialCatalog.ceiling?.id) {
+      throw new Error('materialCatalog.ceiling.id is required');
+    }
+    if (!candidate.materialCatalog.ceiling?.baseColorTextureUri) {
+      throw new Error('materialCatalog.ceiling.baseColorTextureUri is required');
+    }
+
+    materialIds.add(candidate.materialCatalog.floor.id);
+    if (materialIds.has(candidate.materialCatalog.wall.id)) {
+      throw new Error(`materialCatalog id ${candidate.materialCatalog.wall.id} must be unique`);
+    }
+    materialIds.add(candidate.materialCatalog.wall.id);
+    if (materialIds.has(candidate.materialCatalog.ceiling.id)) {
+      throw new Error(`materialCatalog id ${candidate.materialCatalog.ceiling.id} must be unique`);
+    }
+    materialIds.add(candidate.materialCatalog.ceiling.id);
   }
 
   let assetCatalogById: Map<string, AssetDefinition> | null = null;
@@ -338,6 +469,9 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
       if (!asset.id) {
         throw new Error('asset.id is required');
       }
+      if (assetCatalogById.has(asset.id)) {
+        throw new Error(`asset.id ${asset.id} must be unique`);
+      }
       if (!Array.isArray(asset.finishSlots)) {
         throw new Error(`asset ${asset.id} finishSlots must be an array`);
       }
@@ -346,12 +480,22 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   }
 
   if (!Array.isArray(candidate.entities)) throw new Error('entities must be an array');
+  const entityIds = new Set<string>();
   for (const entity of candidate.entities) {
     if (!entity.id) throw new Error('entity.id is required');
+    assertUniqueId(entityIds, entity.id, 'entity');
     if (!entity.assetId) throw new Error(`entity ${entity.id} assetId is required`);
+    if (!spaceIds.has(entity.anchorSpaceId)) {
+      throw new Error(`entity ${entity.id} anchorSpaceId ${entity.anchorSpaceId} not found in spaces`);
+    }
     if (!Array.isArray(entity.materialOverrides)) throw new Error(`entity ${entity.id} materialOverrides must be an array`);
     for (const slotState of entity.materialOverrides) {
       assertFinishSlotState(slotState, `entity ${entity.id}`);
+      if (slotState.materialId && materialIds.size > 0 && !materialIds.has(slotState.materialId)) {
+        throw new Error(
+          `entity ${entity.id} materialOverride slot ${slotState.slot} materialId ${slotState.materialId} not found in materialCatalog`
+        );
+      }
     }
 
     if (assetCatalogById) {
@@ -372,21 +516,24 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
   }
 
   if (!Array.isArray(candidate.constraints)) throw new Error('constraints must be an array');
-
-  if (candidate.materialCatalog) {
-    if (!candidate.materialCatalog.floor?.baseColorTextureUri) {
-      throw new Error('materialCatalog.floor.baseColorTextureUri is required');
-    }
-    if (!candidate.materialCatalog.wall?.baseColorTextureUri) {
-      throw new Error('materialCatalog.wall.baseColorTextureUri is required');
-    }
-    if (!candidate.materialCatalog.ceiling?.baseColorTextureUri) {
-      throw new Error('materialCatalog.ceiling.baseColorTextureUri is required');
+  const constraintIds = new Set<string>();
+  for (const constraint of candidate.constraints) {
+    if (!constraint.id) throw new Error('constraint.id is required');
+    assertUniqueId(constraintIds, constraint.id, 'constraint');
+    if (constraint.type === 'opening_clearance' && !openingIds.has(constraint.openingId)) {
+      throw new Error(`constraint ${constraint.id} openingId ${constraint.openingId} not found in shell.openings`);
     }
   }
 
   if (candidate.waypoints && !Array.isArray(candidate.waypoints)) {
     throw new Error('waypoints must be an array when provided');
+  }
+  if (candidate.waypoints) {
+    const waypointIds = new Set<string>();
+    for (const waypoint of candidate.waypoints) {
+      if (!waypoint.id) throw new Error('waypoint.id is required');
+      assertUniqueId(waypointIds, waypoint.id, 'waypoint');
+    }
   }
 
   if (candidate.history) {
@@ -394,6 +541,7 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
       throw new Error('history must be an array when provided');
     }
 
+    let previousRecordedAtMs = Number.NEGATIVE_INFINITY;
     for (const [index, entry] of candidate.history.entries()) {
       if (!entry.command || typeof entry.command.type !== 'string') {
         throw new Error(`history[${index}] command.type is required`);
@@ -404,6 +552,16 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
       if (!entry.recordedAtIso) {
         throw new Error(`history[${index}] recordedAtIso is required`);
       }
+      assertIsoTimestamp(entry.recordedAtIso, `history[${index}] recordedAtIso`);
+      const recordedAtMs = Date.parse(entry.recordedAtIso);
+      const capturedAtMs = Date.parse(candidate.snapshot.capturedAtIso);
+      if (recordedAtMs > capturedAtMs) {
+        throw new Error(`history[${index}] recordedAtIso must not be after snapshot.capturedAtIso`);
+      }
+      if (index > 0 && recordedAtMs < previousRecordedAtMs) {
+        throw new Error(`history[${index}] recordedAtIso must be >= previous history timestamp`);
+      }
+      previousRecordedAtMs = recordedAtMs;
       if (!entry.provenance?.actor) {
         throw new Error(`history[${index}] provenance.actor is required`);
       }
@@ -510,4 +668,18 @@ function mergeFinishSlots(existingSlots: string[] | undefined, inferredSlots: Se
     }
   }
   return Array.from(merged);
+}
+
+function assertUniqueId(seen: Set<string>, id: string, label: string): void {
+  if (seen.has(id)) {
+    throw new Error(`${label}.id ${id} must be unique`);
+  }
+  seen.add(id);
+}
+
+function assertIsoTimestamp(value: string, label: string): void {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime()) || date.toISOString() !== value) {
+    throw new Error(`${label} must be a valid ISO-8601 timestamp`);
+  }
 }

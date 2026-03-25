@@ -3,6 +3,7 @@ import apartmentFixture from '../../public/data/apartment.json';
 import {
   CURRENT_SCHEMA_VERSION,
   LEGACY_SCHEMA_VERSION,
+  resolveApartmentDocument,
   validateApartmentDocument
 } from '../../src/domain/apartment-document';
 
@@ -143,6 +144,96 @@ describe('validateApartmentDocument', () => {
     expect(migrated.history?.[0].outcome.status).toBe('accepted');
   });
 
+  it('returns explicit apply-migration outcome for supported legacy schema input', () => {
+    const legacy = {
+      schemaVersion: LEGACY_SCHEMA_VERSION,
+      apartmentId: 'legacy-apartment',
+      metadata: {
+        name: 'Legacy Apartment',
+        targetAreaM2: 50
+      },
+      shell: {
+        wallHeightM: 2.85,
+        wallThicknessM: 0.16,
+        floorThicknessM: 0.08,
+        ceilingThicknessM: 0.12,
+        footprintPx: [
+          [0, 0],
+          [10, 0],
+          [10, 5]
+        ],
+        openings: []
+      },
+      spaces: [
+        {
+          id: 'space-main',
+          name: 'Main',
+          polygonPx: [
+            [0, 0],
+            [10, 0],
+            [10, 5]
+          ]
+        }
+      ],
+      surfaces: [],
+      entities: [],
+      constraints: []
+    };
+
+    const resolution = resolveApartmentDocument(legacy);
+    expect(resolution.outcome).toMatchObject({
+      decision: 'apply-migration',
+      sourceSchemaVersion: LEGACY_SCHEMA_VERSION,
+      targetSchemaVersion: CURRENT_SCHEMA_VERSION
+    });
+    expect(resolution.outcome.migrationId).toContain(`${LEGACY_SCHEMA_VERSION}-to-${CURRENT_SCHEMA_VERSION}`);
+    expect(resolution.document?.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+  });
+
+  it('is deterministic and idempotent for repeated legacy migration loads', () => {
+    const legacy = {
+      schemaVersion: LEGACY_SCHEMA_VERSION,
+      apartmentId: 'legacy-apartment',
+      metadata: {
+        name: 'Legacy Apartment',
+        targetAreaM2: 50
+      },
+      shell: {
+        wallHeightM: 2.85,
+        wallThicknessM: 0.16,
+        floorThicknessM: 0.08,
+        ceilingThicknessM: 0.12,
+        footprintPx: [
+          [0, 0],
+          [10, 0],
+          [10, 5]
+        ],
+        openings: []
+      },
+      spaces: [
+        {
+          id: 'space-main',
+          name: 'Main',
+          polygonPx: [
+            [0, 0],
+            [10, 0],
+            [10, 5]
+          ]
+        }
+      ],
+      surfaces: [],
+      entities: [],
+      constraints: []
+    };
+
+    const firstMigration = validateApartmentDocument(legacy);
+    const secondMigration = validateApartmentDocument(legacy);
+    expect(secondMigration).toEqual(firstMigration);
+
+    const rerunOnMigrated = validateApartmentDocument(firstMigration);
+    expect(rerunOnMigrated).toEqual(firstMigration);
+  });
+
   it('round-trips through JSON serialization without losing canonical state', () => {
     const document = validateApartmentDocument(apartmentFixture);
     const restored = validateApartmentDocument(JSON.parse(JSON.stringify(document)));
@@ -263,5 +354,116 @@ describe('validateApartmentDocument', () => {
 
     const migrated = validateApartmentDocument(legacy);
     expect(migrated.assetCatalog?.[0].finishSlots.sort()).toEqual(['frame', 'upholstery']);
+  });
+
+  it('rejects duplicate stable identities via invariant checks', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.entities = [
+      {
+        id: 'entity-duplicate',
+        kind: 'furniture',
+        assetId: 'asset-sofa-2seat',
+        anchorSpaceId: 'space-living-dining',
+        positionM: { x: 1, z: 1 },
+        rotationDeg: 0,
+        materialOverrides: []
+      },
+      {
+        id: 'entity-duplicate',
+        kind: 'furniture',
+        assetId: 'asset-sofa-2seat',
+        anchorSpaceId: 'space-living-dining',
+        positionM: { x: 2, z: 2 },
+        rotationDeg: 0,
+        materialOverrides: []
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('entity.id entity-duplicate must be unique');
+  });
+
+  it('rejects dangling referential integrity links', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.constraints = [
+      {
+        id: 'constraint-1',
+        type: 'opening_clearance',
+        openingId: 'opening-missing',
+        clearanceM: 0.8
+      }
+    ];
+
+    expect(() => validateApartmentDocument(candidate)).toThrow(
+      'constraint constraint-1 openingId opening-missing not found in shell.openings'
+    );
+  });
+
+  it('rejects invalid revision invariants', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.snapshot.parentSnapshotId = candidate.snapshot.snapshotId;
+
+    expect(() => validateApartmentDocument(candidate)).toThrow(
+      'snapshot.parentSnapshotId must differ from snapshot.snapshotId'
+    );
+  });
+
+  it('rejects invalid migrated legacy output with explicit reject-incompatible outcome', () => {
+    const legacy = {
+      schemaVersion: LEGACY_SCHEMA_VERSION,
+      apartmentId: 'legacy-apartment',
+      metadata: {
+        name: 'Legacy Apartment',
+        targetAreaM2: 50
+      },
+      shell: {
+        wallHeightM: 2.85,
+        wallThicknessM: 0.16,
+        floorThicknessM: 0.08,
+        ceilingThicknessM: 0.12,
+        footprintPx: [
+          [0, 0],
+          [10, 0],
+          [10, 5]
+        ],
+        openings: []
+      },
+      spaces: [
+        {
+          id: 'space-main',
+          name: 'Main',
+          polygonPx: [
+            [0, 0],
+            [10, 0],
+            [10, 5]
+          ]
+        }
+      ],
+      surfaces: [],
+      entities: [],
+      constraints: [],
+      history: [
+        {
+          command: { type: 'add_entity', entity: { id: 'entity-1' } },
+          inverse: { type: 'remove_entity', entityId: 'entity-1' },
+          recordedAtIso: '2030-01-01T00:00:00.000Z',
+          provenance: { actor: 'user' },
+          outcome: { status: 'accepted' }
+        }
+      ]
+    };
+
+    const resolution = resolveApartmentDocument(legacy);
+    expect(resolution.document).toBeNull();
+    expect(resolution.outcome.decision).toBe('reject-incompatible');
+    expect(resolution.outcome.sourceSchemaVersion).toBe(LEGACY_SCHEMA_VERSION);
+    expect(resolution.outcome.reason).toContain('recordedAtIso must not be after snapshot.capturedAtIso');
+  });
+
+  it('returns explicit reject-incompatible outcome for unsupported schema versions', () => {
+    const unsupported = { schemaVersion: '2.0.0' };
+    const resolution = resolveApartmentDocument(unsupported);
+    expect(resolution.document).toBeNull();
+    expect(resolution.outcome.decision).toBe('reject-incompatible');
+    expect(resolution.outcome.reason).toContain('Unsupported schemaVersion 2.0.0');
   });
 });
