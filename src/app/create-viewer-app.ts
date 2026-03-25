@@ -2,14 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ApartmentDocument, ApartmentEntity } from '../domain/apartment-document';
 import { applyApartmentCommand, undoLastApartmentCommand, type ApartmentCommand } from '../domain/apartment-commands';
+import { capturePreviewApplyGuard, validatePreviewApplyGuard, type PreviewApplyGuard } from './preview-apply-guard';
 import { buildApartmentScene, type ApartmentSelectionContext } from '../scene/build-scene';
-import {
-  captureRuntimeTargetIdentity,
-  documentDigest,
-  validateRuntimeTargetIdentity,
-  type RuntimeTargetIdentity,
-  type SceneTraceRecorder
-} from '../scene/trace-harness';
+import type { SceneTraceRecorder } from '../scene/trace-harness';
 import { disconnectScene } from '../scene/scene-lifecycle';
 import { renderHud, type HudState } from '../ui/hud';
 
@@ -31,8 +26,7 @@ export function createViewerApp(
   let currentDocument = structuredClone(apartment) as ApartmentDocument;
   let selectedEntityId: string | undefined;
   let previewCommand: ApartmentCommand | undefined;
-  let previewBaseDigest: string | undefined;
-  let previewTargetIdentity: RuntimeTargetIdentity | undefined;
+  let previewApplyGuard: PreviewApplyGuard | undefined;
   let previewError: string | null = null;
   let currentScene = new THREE.Scene();
   let selectableObjects: THREE.Object3D[] = [];
@@ -140,8 +134,7 @@ export function createViewerApp(
 
   function clearPreviewState() {
     previewCommand = undefined;
-    previewBaseDigest = undefined;
-    previewTargetIdentity = undefined;
+    previewApplyGuard = undefined;
     previewError = null;
   }
 
@@ -149,6 +142,7 @@ export function createViewerApp(
     traceRecorder?.recordInput('hud.preview-edit', { selectedEntityId: selectedEntityId ?? null });
     clearPreviewState();
     previewCommand = derivePreviewCommand(currentDocument, selectedEntityId);
+    previewApplyGuard = previewCommand ? capturePreviewApplyGuard(currentDocument, previewCommand) : undefined;
     if (!previewCommand) {
       previewError = selectedEntityId
         ? 'No safe deterministic preview was found for the current selection.'
@@ -157,21 +151,6 @@ export function createViewerApp(
       return;
     }
 
-    const targetEntityId = extractTargetEntityId(previewCommand);
-    if (targetEntityId) {
-      const targetIdentity = captureRuntimeTargetIdentity(currentDocument, targetEntityId);
-      if (!targetIdentity) {
-        recoverStaleTarget({
-          message: `Target ${targetEntityId} was removed before preview staging. Re-select and try again.`,
-          staleEntityId: targetEntityId,
-          reason: 'target_missing'
-        });
-        rebuildScene();
-        return;
-      }
-      previewTargetIdentity = targetIdentity;
-      previewBaseDigest = documentDigest(currentDocument);
-    }
     rebuildScene();
   }
 
@@ -181,26 +160,17 @@ export function createViewerApp(
       selectedEntityId: selectedEntityId ?? null
     });
     if (!previewCommand) return;
-    if (previewTargetIdentity) {
-      const continuity = validateRuntimeTargetIdentity(currentDocument, previewTargetIdentity);
-      if (!continuity.ok) {
-        recoverStaleTarget({
-          message: continuity.message ?? 'Target identity changed after preview. Re-select or regenerate preview before applying.',
-          staleEntityId: previewTargetIdentity.entityId,
-          reason: continuity.reason
-        });
-        rebuildScene();
-        return;
-      }
-      if (previewBaseDigest && documentDigest(currentDocument) !== previewBaseDigest) {
-        recoverStaleTarget({
-          message: 'Committed state changed since preview staging. Re-preview before applying to avoid stale targeting.',
-          staleEntityId: previewTargetIdentity.entityId,
-          reason: 'revision_mismatch'
-        });
-        rebuildScene();
-        return;
-      }
+    if (!previewApplyGuard) {
+      previewError = 'Preview is stale because apply metadata is missing. Regenerate preview before apply.';
+      rebuildScene();
+      return;
+    }
+
+    const guardResult = validatePreviewApplyGuard(currentDocument, previewCommand, previewApplyGuard);
+    if (!guardResult.ok) {
+      previewError = guardResult.message;
+      rebuildScene();
+      return;
     }
     const before = currentDocument;
     currentDocument = applyApartmentCommand(currentDocument, previewCommand);
@@ -423,21 +393,6 @@ function extractAffectedEntityId(command: ApartmentCommand) {
   switch (command.type) {
     case 'add_entity':
       return command.entity.id;
-    case 'update_entity_transform':
-    case 'update_entity_material':
-    case 'remove_entity':
-      return command.entityId;
-    default: {
-      const exhaustive: never = command;
-      return (exhaustive as { entityId?: string }).entityId;
-    }
-  }
-}
-
-function extractTargetEntityId(command: ApartmentCommand) {
-  switch (command.type) {
-    case 'add_entity':
-      return undefined;
     case 'update_entity_transform':
     case 'update_entity_material':
     case 'remove_entity':
