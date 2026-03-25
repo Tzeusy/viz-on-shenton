@@ -9,6 +9,7 @@
 - `bd worktree create` currently checks out a minimal backup-only git baseline (`README.md` + `.beads` redirect lineage); implementation beads targeting the full runtime/spec codebase are non-actionable until the intended project baseline is committed/synced onto `main`.
 - Beads issue prefix for this project is `viz` (`bd config get issue_prefix`).
 - Deterministic trace tooling lives in `src/scene/trace-harness.ts` (`SceneTraceRecorder`, replay validator, fuzz regression serialization); runtime capture is opt-in via `createViewerApp(..., { traceRecorder, captureTimingEvents })`.
+- Canonical apartment schema is now `1.0.0`; `validateApartmentDocument` deterministically migrates legacy `0.1.0` documents by injecting snapshot metadata, typed surface finish state, asset `finishSlots`, and history provenance/outcome defaults.
 
 <!-- BEGIN BEADS INTEGRATION -->
 ## Issue Tracking with bd (beads)

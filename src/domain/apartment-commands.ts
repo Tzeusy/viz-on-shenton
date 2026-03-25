@@ -51,18 +51,29 @@ export function undoLastApartmentCommand(document: ApartmentDocument): Apartment
   if (!entry) return next;
 
   next.history = history;
-  applyMutableCommand(next, entry.inverse as ApartmentCommand, false);
+  applyMutableCommand(next, entry.inverse as ApartmentCommand);
   return next;
 }
 
-function applyMutableCommand(document: ApartmentDocument, command: ApartmentCommand, recordHistory = true): ApartmentHistoryEntry {
+function applyMutableCommand(document: ApartmentDocument, command: ApartmentCommand): ApartmentHistoryEntry {
+  const recordedAtIso = new Date().toISOString();
+
   switch (command.type) {
     case 'add_entity': {
       ensureEntityCanBePlaced(document, command.entity);
+      ensureMaterialOverridesAreAllowed(document, command.entity.assetId, command.entity.materialOverrides);
       document.entities.push(structuredClone(command.entity));
       return {
         command,
-        inverse: { type: 'remove_entity', entityId: command.entity.id }
+        inverse: { type: 'remove_entity', entityId: command.entity.id },
+        recordedAtIso,
+        provenance: {
+          actor: 'runtime',
+          structuredPlanSummary: 'Deterministic command application'
+        },
+        outcome: {
+          status: 'accepted'
+        }
       };
     }
     case 'update_entity_transform': {
@@ -82,11 +93,20 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
             rotationDeg: previous.rotationDeg,
             anchorSpaceId: previous.anchorSpaceId
           }
+        },
+        recordedAtIso,
+        provenance: {
+          actor: 'runtime',
+          structuredPlanSummary: 'Deterministic command application'
+        },
+        outcome: {
+          status: 'accepted'
         }
       };
     }
     case 'update_entity_material': {
       const entity = findEntity(document, command.entityId);
+      ensureMaterialOverridesAreAllowed(document, entity.assetId, command.materialOverrides);
       const previous = structuredClone(entity.materialOverrides);
       entity.materialOverrides = structuredClone(command.materialOverrides);
       return {
@@ -95,6 +115,14 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
           type: 'update_entity_material',
           entityId: entity.id,
           materialOverrides: previous
+        },
+        recordedAtIso,
+        provenance: {
+          actor: 'runtime',
+          structuredPlanSummary: 'Deterministic command application'
+        },
+        outcome: {
+          status: 'accepted'
         }
       };
     }
@@ -106,12 +134,38 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
       const [removed] = document.entities.splice(index, 1);
       return {
         command,
-        inverse: { type: 'add_entity', entity: removed }
+        inverse: { type: 'add_entity', entity: removed },
+        recordedAtIso,
+        provenance: {
+          actor: 'runtime',
+          structuredPlanSummary: 'Deterministic command application'
+        },
+        outcome: {
+          status: 'accepted'
+        }
       };
     }
     default: {
       const exhaustive: never = command;
       throw new Error(`Unsupported command ${(exhaustive as { type: string }).type}`);
+    }
+  }
+}
+
+function ensureMaterialOverridesAreAllowed(
+  document: ApartmentDocument,
+  assetId: string,
+  materialOverrides: ApartmentEntity['materialOverrides']
+) {
+  const asset = requireAsset(document, assetId);
+  const allowedSlots = new Set(asset.finishSlots);
+
+  for (const override of materialOverrides) {
+    if (!allowedSlots.has(override.slot)) {
+      throw new Error(`Asset ${asset.id} does not support finish slot ${override.slot}`);
+    }
+    if (!override.colorHex && !override.materialId) {
+      throw new Error(`Finish slot ${override.slot} must declare colorHex or materialId`);
     }
   }
 }

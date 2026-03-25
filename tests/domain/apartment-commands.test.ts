@@ -36,6 +36,9 @@ describe('applyApartmentCommand', () => {
     expect(updated.history).toBeDefined();
     expect(updated.history).toHaveLength(1);
     expect(updated.history?.[0].command.type).toBe('add_entity');
+    expect(updated.history?.[0].provenance.actor).toBe('runtime');
+    expect(updated.history?.[0].outcome.status).toBe('accepted');
+    expect(updated.history?.[0].recordedAtIso).toMatch(/T.*Z$/);
   });
 
   it('rejects placements outside the apartment shell', () => {
@@ -92,5 +95,18 @@ describe('applyApartmentCommand', () => {
     expect(removed.entities).toHaveLength(0);
     expect(undone.entities).toHaveLength(1);
     expect(undone.entities[0].id).toBe('entity-sofa-1');
+  });
+
+  it('rejects slot overrides that are not declared on the selected asset', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(() =>
+      applyApartmentCommand(withEntity, {
+        type: 'update_entity_material',
+        entityId: 'entity-sofa-1',
+        materialOverrides: [{ slot: 'unknown-slot', colorHex: '#ff0000' }]
+      })
+    ).toThrow('does not support finish slot');
   });
 });

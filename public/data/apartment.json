@@ -1,6 +1,11 @@
 {
-  "schemaVersion": "0.1.0",
+  "schemaVersion": "1.0.0",
   "apartmentId": "viz-on-shenton",
+  "snapshot": {
+    "snapshotId": "viz-on-shenton-seed",
+    "source": "seed",
+    "capturedAtIso": "2026-01-01T00:00:00.000Z"
+  },
   "metadata": {
     "name": "Viz on Shenton",
     "targetAreaM2": 69,
@@ -61,7 +66,23 @@
       "polygonPx": [[682, 67], [706, 79], [706, 191], [682, 191]]
     }
   ],
-  "surfaces": [],
+  "surfaces": [
+    {
+      "id": "surface-floor-main",
+      "kind": "floor",
+      "finishState": [{ "slot": "base", "materialId": "material-floor-base" }]
+    },
+    {
+      "id": "surface-wall-main",
+      "kind": "wall",
+      "finishState": [{ "slot": "base", "materialId": "material-wall-base" }]
+    },
+    {
+      "id": "surface-ceiling-main",
+      "kind": "ceiling",
+      "finishState": [{ "slot": "base", "materialId": "material-ceiling-base" }]
+    }
+  ],
   "entities": [],
   "constraints": [
     {
@@ -98,7 +119,8 @@
       "name": "Two Seat Sofa",
       "widthM": 1.8,
       "depthM": 0.9,
-      "heightM": 0.86
+      "heightM": 0.86,
+      "finishSlots": ["upholstery", "frame"]
     },
     {
       "id": "asset-coffee-table-round",
@@ -106,7 +128,8 @@
       "name": "Round Coffee Table",
       "widthM": 0.8,
       "depthM": 0.8,
-      "heightM": 0.42
+      "heightM": 0.42,
+      "finishSlots": ["top", "base"]
     }
   ],
   "waypoints": [

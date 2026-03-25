@@ -292,7 +292,21 @@ function cloneUnknown<T>(value: T): T {
 }
 
 export function documentDigest(document: ApartmentDocument): string {
-  return fnv1aHex(stableStringify(document));
+  return fnv1aHex(stableStringify(normalizeDocumentForDigest(document)));
+}
+
+function normalizeDocumentForDigest(document: ApartmentDocument): ApartmentDocument {
+  const normalized = structuredClone(document) as ApartmentDocument;
+  if (!normalized.history) {
+    return normalized;
+  }
+
+  // `recordedAtIso` is wall-clock derived, so it must be normalized for deterministic replay hashes.
+  normalized.history = normalized.history.map((entry) => ({
+    ...entry,
+    recordedAtIso: '<normalized-recorded-at-iso>'
+  }));
+  return normalized;
 }
 
 function stableStringify(value: unknown, space = 0): string {
