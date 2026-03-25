@@ -65,3 +65,18 @@ Scope: v1-mandatory
 #### Scenario: Add a new response state
 - **WHEN** maintainers propose an additional assistant outcome state
 - **THEN** they publish a governed change defining semantics, transitions, and consumer compatibility
+
+#### Governance contract for versioned rollout
+- The canonical contract MUST publish an explicit `version` (semantic version string) and deterministic state fingerprint tied to labels, semantics, and transition rules.
+- Every release entry MUST include compatibility guidance for:
+  - UI consumers (unknown-state rendering, success-state gating, and fallback behavior)
+  - Runtime consumers (state handling in automation gates, telemetry, and replay metadata)
+- Outcome payloads SHOULD carry `version` alongside `state` so mixed-version consumers can apply deterministic fallback policy.
+
+#### Rollout expectations for future expansions
+- A label or semantics change without a version bump MUST fail governance checks/tests.
+- A new version MUST include:
+  - previous-version anchor
+  - change summary
+  - UI/runtime compatibility instructions for transition period behavior
+- Consumers MUST treat unknown states as non-applied/non-success until upgraded.
