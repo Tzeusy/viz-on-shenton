@@ -15,7 +15,7 @@ Scope: v1-mandatory
 
 Context compaction MUST apply a fixed priority order: request anchors, canonical target IDs, active constraints, minimum catalog candidates, then bounded recent history.
 
-Source: RFC 0008
+Source: RFC 0008, RFC 0010
 Scope: v1-mandatory
 
 #### Scenario: Compaction under pressure
@@ -26,7 +26,7 @@ Scope: v1-mandatory
 
 The planner input MUST always retain `request_id`, canonical snapshot/revision reference, selected target IDs (if present), and relevant active constraints.
 
-Source: RFC 0008, `about/heart-and-soul/vision.md` rule 2
+Source: RFC 0008, RFC 0010, `about/heart-and-soul/vision.md` rule 2
 Scope: v1-mandatory
 
 #### Scenario: Token overflow with active selection
@@ -37,7 +37,7 @@ Scope: v1-mandatory
 
 If compaction cannot satisfy minimum required anchors within the selected budget tier, the planner path MUST return `needs_clarification` or `needs_rescope` instead of sending partial unsafe context.
 
-Source: RFC 0008, RFC 0009
+Source: RFC 0008, RFC 0009, RFC 0010
 Scope: v1-mandatory
 
 #### Scenario: Unsatisfiable minimal envelope
