@@ -27,6 +27,24 @@ function makeAddSofaCommand(overrides?: Partial<Extract<ApartmentCommand, { type
   };
 }
 
+function makeAddCoffeeTableCommand(
+  overrides?: Partial<Extract<ApartmentCommand, { type: 'add_entity' }>['entity']>
+): ApartmentCommand {
+  return {
+    type: 'add_entity',
+    entity: {
+      id: 'entity-table-1',
+      kind: 'furniture',
+      assetId: 'asset-coffee-table-round',
+      anchorSpaceId: 'space-living-dining',
+      positionM: { x: 2.16, z: 0.59 },
+      rotationDeg: 0,
+      materialOverrides: [],
+      ...overrides
+    }
+  };
+}
+
 describe('applyApartmentCommand', () => {
   it('adds an entity and records reversible history', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
@@ -237,5 +255,44 @@ describe('applyApartmentCommand', () => {
     const message = `${first.stage}:${first.code} ${first.summary}`;
     expect(message).toContain('existence:validation.existence.entity_not_found');
     expect(message).toContain('entity-not-present');
+  });
+
+  it('rejects material overrides that reference unknown catalog materials', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(() =>
+      applyApartmentCommand(withEntity, {
+        type: 'update_entity_material',
+        entityId: 'entity-sofa-1',
+        materialOverrides: [{ slot: 'upholstery', materialId: 'material-missing' }]
+      })
+    ).toThrow('Unknown material material-missing');
+  });
+
+  it('rejects incompatible slot/material pairings declared by the compatibility matrix', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(() =>
+      applyApartmentCommand(withEntity, {
+        type: 'update_entity_material',
+        entityId: 'entity-sofa-1',
+        materialOverrides: [{ slot: 'upholstery', materialId: 'material-table-top-oak' }]
+      })
+    ).toThrow('is not compatible');
+  });
+
+  it('rejects direct color overrides for slots that disallow ad hoc colors', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withTable = applyApartmentCommand(apartment, makeAddCoffeeTableCommand());
+
+    expect(() =>
+      applyApartmentCommand(withTable, {
+        type: 'update_entity_material',
+        entityId: 'entity-table-1',
+        materialOverrides: [{ slot: 'top', colorHex: '#d97706' }]
+      })
+    ).toThrow('does not allow direct color overrides');
   });
 });

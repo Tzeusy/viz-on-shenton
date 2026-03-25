@@ -8,6 +8,7 @@ import type {
   PointPx,
   Space
 } from './apartment-document';
+import { assertMaterialOverridesAreAllowed } from './apartment-document';
 import { deriveApartmentGeometry, pxPointToWorld } from '../scene/apartment-geometry';
 
 export type ApartmentCommand =
@@ -323,7 +324,7 @@ function ensureMaterialOverridesAreAllowed(
   materialOverrides: ApartmentEntity['materialOverrides']
 ) {
   const asset = requireAsset(document, assetId);
-  const allowedSlots = new Set(asset.finishSlots);
+  const allowedSlots = new Set(asset.finishSlots.map((slot) => slot.slot));
 
   for (const override of materialOverrides) {
     if (!allowedSlots.has(override.slot)) {
@@ -345,6 +346,8 @@ function ensureMaterialOverridesAreAllowed(
       });
     }
   }
+
+  assertMaterialOverridesAreAllowed(document, assetId, materialOverrides);
 }
 
 function findEntity(document: ApartmentDocument, entityId: string): ApartmentEntity {

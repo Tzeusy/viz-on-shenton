@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import apartmentFixture from '../../public/data/apartment.json';
 import {
+  buildCatalogDiscoveryContext,
   CURRENT_SCHEMA_VERSION,
   LEGACY_SCHEMA_VERSION,
   resolveApartmentDocument,
@@ -83,10 +84,17 @@ describe('validateApartmentDocument', () => {
       'space-balcony'
     ]);
     expect(document.materialCatalog).toBeDefined();
-    expect(document.materialCatalog?.floor.baseColorTextureUri).toBe('/assets/materials/floor_from_video.jpg');
+    expect(document.materialCatalog?.entries).toBeDefined();
+    expect(document.materialCatalog?.entries.find((entry) => entry.id === 'material-floor-base')?.baseColorTextureUri)
+      .toBe('/assets/materials/floor_from_video.jpg');
+    expect(document.materialCatalog?.surfaceDefaults.floor).toBe('material-floor-base');
     expect(document.assetCatalog).toBeDefined();
     expect(document.assetCatalog?.[0].id).toBe('asset-sofa-2seat');
-    expect(document.assetCatalog?.[0].finishSlots).toContain('upholstery');
+    expect(document.assetCatalog?.[0].finishSlots.map((slot) => slot.slot)).toContain('upholstery');
+    expect(document.assetCatalog?.[0].discovery.roomFit).toContain('living-room');
+    expect(document.assetCatalog?.[0].placement.anchor).toBe('free');
+    expect(document.assetCatalog?.[0].status).toBe('approved');
+    expect(document.compatibilityMatrix?.length).toBeGreaterThan(0);
     expect(document.waypoints).toBeDefined();
     expect(document.waypoints?.[0]).toMatchObject({
       id: 'waypoint-entry',
@@ -273,6 +281,13 @@ describe('validateApartmentDocument', () => {
     expect(() => validateApartmentDocument(candidate)).toThrow('slot state must be an object');
   });
 
+  it('rejects malformed current-schema curated material entries without backfilling defaults', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    delete candidate.materialCatalog.entries[0].baseColorTextureUri;
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('baseColorTextureUri is required');
+  });
+
   it('rejects entity material override slots not declared in the selected asset', () => {
     const candidate = JSON.parse(JSON.stringify(apartmentFixture));
     candidate.entities = [
@@ -391,6 +406,25 @@ describe('validateApartmentDocument', () => {
     expect(() => validateApartmentDocument(candidate)).toThrow('unsupported type');
   });
 
+  it('rejects compatibility matrix entries that reference unknown material IDs', () => {
+    const candidate = JSON.parse(JSON.stringify(apartmentFixture));
+    candidate.compatibilityMatrix[0].materialId = 'material-does-not-exist';
+
+    expect(() => validateApartmentDocument(candidate)).toThrow('references unknown materialId');
+  });
+
+  it('builds shared discovery context for planner and runtime consumers', () => {
+    const document = validateApartmentDocument(apartmentFixture);
+    const discovery = buildCatalogDiscoveryContext(document);
+
+    expect(discovery.assets.length).toBeGreaterThan(0);
+    expect(discovery.materials.length).toBeGreaterThan(0);
+    expect(discovery.assets.find((asset) => asset.id === 'asset-sofa-2seat')?.discovery.roomFit)
+      .toContain('living-room');
+    expect(discovery.materials.find((material) => material.id === 'material-upholstery-blue')?.family)
+      .toBe('fabric');
+  });
+
   it('infers legacy asset finish slots from history and entity material overrides', () => {
     const legacy = {
       schemaVersion: LEGACY_SCHEMA_VERSION,
@@ -465,7 +499,7 @@ describe('validateApartmentDocument', () => {
     };
 
     const migrated = validateApartmentDocument(legacy);
-    expect(migrated.assetCatalog?.[0].finishSlots.sort()).toEqual(['frame', 'upholstery']);
+    expect(migrated.assetCatalog?.[0].finishSlots.map((slot) => slot.slot).sort()).toEqual(['frame', 'upholstery']);
   });
 
   it('rejects duplicate stable identities via invariant checks', () => {

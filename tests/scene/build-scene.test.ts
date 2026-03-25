@@ -140,4 +140,53 @@ describe('buildApartmentScene', () => {
     });
     expect(initialBuild.selectionContext).toEqual(reloadedBuild.selectionContext);
   });
+
+  it('resolves floor and ceiling surface materials from curated catalog defaults', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const built = buildApartmentScene(apartment);
+    const floorMesh = built.scene.children.find((object) => object.name === 'surface:floor') as
+      | { material?: { color?: { getHexString: () => string } } }
+      | undefined;
+    const ceilingMesh = built.scene.children.find((object) => object.name === 'surface:ceiling') as
+      | { material?: { color?: { getHexString: () => string } } }
+      | undefined;
+
+    expect(floorMesh).toBeDefined();
+    expect(floorMesh?.material?.color?.getHexString()).toBe('425466');
+    expect(ceilingMesh).toBeDefined();
+    expect(ceilingMesh?.material?.color?.getHexString()).toBe('f3f0e9');
+  });
+
+  it('resolves entity slot override materialId from curated material catalog metadata', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand({
+      materialOverrides: [{ slot: 'upholstery', materialId: 'material-upholstery-blue' }]
+    }));
+
+    const built = buildApartmentScene(withEntity);
+    const sofa = built.entityObjects.get('entity-sofa-1') as
+      | { material?: { color?: { getHexString: () => string } } }
+      | undefined;
+
+    expect(sofa).toBeDefined();
+    expect(sofa?.material?.color?.getHexString()).toBe('1d4ed8');
+  });
+
+  it('chooses primary-slot finish color deterministically regardless of override order', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand({
+      materialOverrides: [
+        { slot: 'frame', colorHex: '#9b7a55' },
+        { slot: 'upholstery', materialId: 'material-upholstery-blue' }
+      ]
+    }));
+
+    const built = buildApartmentScene(withEntity);
+    const sofa = built.entityObjects.get('entity-sofa-1') as
+      | { material?: { color?: { getHexString: () => string } } }
+      | undefined;
+
+    expect(sofa).toBeDefined();
+    expect(sofa?.material?.color?.getHexString()).toBe('1d4ed8');
+  });
 });

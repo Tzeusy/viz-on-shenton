@@ -37,7 +37,7 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   scene.fog = new THREE.Fog(0xf2ede3, 12, 38);
 
   const derived = deriveApartmentGeometry(document);
-  const materials = createBaseMaterials();
+  const materials = createBaseMaterials(document);
   const entityObjects = new Map<string, THREE.Mesh>();
   const selectableObjects: THREE.Object3D[] = [];
   const previewObjects: THREE.Object3D[] = [];
@@ -56,13 +56,15 @@ export function buildApartmentScene(document: ApartmentDocument, options: Apartm
   const floorGeometry = new THREE.ExtrudeGeometry(shellShape, { depth: document.shell.floorThicknessM, bevelEnabled: false });
   floorGeometry.rotateX(-Math.PI / 2);
   const floorMesh = new THREE.Mesh(floorGeometry, materials.floor);
+  floorMesh.name = 'surface:floor';
   floorMesh.position.y = -document.shell.floorThicknessM;
   floorMesh.receiveShadow = true;
   scene.add(floorMesh);
 
   const shellGeometry = new THREE.ExtrudeGeometry(shellShape, { depth: document.shell.ceilingThicknessM, bevelEnabled: false });
   shellGeometry.rotateX(-Math.PI / 2);
-  const ceilingMesh = new THREE.Mesh(shellGeometry, materials.shell);
+  const ceilingMesh = new THREE.Mesh(shellGeometry, materials.ceiling);
+  ceilingMesh.name = 'surface:ceiling';
   ceilingMesh.position.y = document.shell.wallHeightM;
   ceilingMesh.receiveShadow = true;
   scene.add(ceilingMesh);
@@ -168,9 +170,28 @@ function createEntityMesh(
     throw new Error(`Unknown asset ${assetId}`);
   }
 
-  const colorOverride = materialOverrides.find((override) => override.colorHex)?.colorHex;
+  const slotOrder = new Map(asset.finishSlots.map((slot, index) => [slot.slot, index] as const));
+  const orderedOverrides = [...materialOverrides].sort((left, right) => {
+    const leftOrder = slotOrder.get(left.slot);
+    const rightOrder = slotOrder.get(right.slot);
+    if (leftOrder === undefined && rightOrder === undefined) return 0;
+    if (leftOrder === undefined) return 1;
+    if (rightOrder === undefined) return -1;
+    return leftOrder - rightOrder;
+  });
+
+  const preferredOverride = orderedOverrides.find((override) => override.colorHex || override.materialId);
+  const colorOverride = preferredOverride?.colorHex;
+  const materialOverride = preferredOverride?.materialId;
+  const catalogMaterialColor = materialOverride
+    ? document.materialCatalog?.entries.find((entry) => entry.id === materialOverride)?.previewColorHex
+    : undefined;
   const material = new THREE.MeshStandardMaterial({
-    color: colorOverride ?? (isPreview ? 0x86a789 : 0xb7926b),
+    color: colorOverride
+      ? toHexNumber(colorOverride, isPreview ? 0x86a789 : 0xb7926b)
+      : catalogMaterialColor
+        ? toHexNumber(catalogMaterialColor, isPreview ? 0x86a789 : 0xb7926b)
+        : (isPreview ? 0x86a789 : 0xb7926b),
     roughness: isPreview ? 0.35 : 0.72,
     metalness: 0.04,
     transparent: isPreview,
@@ -183,6 +204,12 @@ function createEntityMesh(
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.y = asset.heightM / 2;
   return mesh;
+}
+
+function toHexNumber(hex: string, fallback: number): number {
+  const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
+  const value = Number.parseInt(normalized, 16);
+  return Number.isFinite(value) ? value : fallback;
 }
 
 function createPreviewObject(document: ApartmentDocument, command: ApartmentCommand): THREE.Object3D | null {

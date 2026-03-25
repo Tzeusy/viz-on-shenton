@@ -66,7 +66,7 @@ describe('preview apply guard', () => {
         anchorSpaceId: 'space-living-dining',
         positionM: { x: 3.05, z: -0.52 },
         rotationDeg: 0,
-        materialOverrides: [{ slot: 'top', colorHex: '#d97706' }]
+        materialOverrides: []
       }
     });
 

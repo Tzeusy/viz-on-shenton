@@ -9,6 +9,7 @@ export type SurfaceKind = 'floor' | 'wall' | 'ceiling' | 'countertop' | 'built_i
 export type SnapshotSource = 'seed' | 'manual' | 'autosave' | 'import';
 export type HistoryActor = 'assistant' | 'user' | 'runtime' | 'system';
 export type HistoryOutcomeStatus = 'accepted' | 'staged' | 'clarified' | 'rejected';
+export type CatalogEntryStatus = 'approved' | 'draft' | 'retired';
 
 export interface Opening {
   id: string;
@@ -29,20 +30,48 @@ export interface CatalogProvenance {
   revision: string;
 }
 
+export interface AssetDiscoveryMetadata {
+  roomFit: string[];
+  styleTags: string[];
+  aliases: string[];
+  sizeEnvelope: 'compact' | 'standard' | 'large';
+}
+
+export interface MaterialDiscoveryMetadata {
+  aliases: string[];
+  styleTags: string[];
+  colorTags: string[];
+}
+
 export interface MaterialDefinition {
   id: string;
+  displayName: string;
+  family: string;
   baseColorTextureUri: string;
-  displayName?: string;
-  family?: string;
+  previewColorHex?: string;
+  discovery: MaterialDiscoveryMetadata;
   compatibleAssetKinds?: EntityKind[];
   compatibleSlots?: string[];
-  provenance?: CatalogProvenance;
+  provenance: CatalogProvenance;
+  status: CatalogEntryStatus;
 }
 
 export interface Waypoint {
   id: string;
   name: string;
   pointPx: PointPx;
+}
+
+export interface AssetFinishSlotDefinition {
+  slot: string;
+  displayName?: string;
+  allowDirectColorOverrides: boolean;
+  compatibleMaterialFamilies?: string[];
+  aliases?: string[];
+}
+
+export interface AssetPlacement {
+  anchor: 'free' | 'wall' | 'corner';
 }
 
 export interface AssetDefinition {
@@ -52,8 +81,11 @@ export interface AssetDefinition {
   widthM: number;
   depthM: number;
   heightM: number;
-  finishSlots: string[];
-  provenance?: CatalogProvenance;
+  finishSlots: AssetFinishSlotDefinition[];
+  discovery: AssetDiscoveryMetadata;
+  placement: AssetPlacement;
+  provenance: CatalogProvenance;
+  status: CatalogEntryStatus;
 }
 
 export interface FinishSlotState {
@@ -90,6 +122,12 @@ export interface OpeningClearanceConstraint {
 }
 
 export type ApartmentConstraint = OpeningClearanceConstraint;
+
+export interface CompatibilityRule {
+  assetId: string;
+  slot: string;
+  materialId: string;
+}
 
 export interface ApartmentCommandProvenance {
   actor: HistoryActor;
@@ -159,6 +197,11 @@ export interface ResolveApartmentDocumentCompatibilityOptions {
   quarantinedAtIso?: string;
 }
 
+export interface MaterialCatalog {
+  entries: MaterialDefinition[];
+  surfaceDefaults: Partial<Record<SurfaceKind, string>>;
+}
+
 export interface ApartmentDocument {
   schemaVersion: string;
   apartmentId: string;
@@ -180,12 +223,9 @@ export interface ApartmentDocument {
   surfaces: ApartmentSurface[];
   entities: ApartmentEntity[];
   constraints: ApartmentConstraint[];
-  materialCatalog?: {
-    floor: MaterialDefinition;
-    wall: MaterialDefinition;
-    ceiling: MaterialDefinition;
-  };
+  materialCatalog?: MaterialCatalog;
   assetCatalog?: AssetDefinition[];
+  compatibilityMatrix?: CompatibilityRule[];
   waypoints?: Waypoint[];
   history?: ApartmentHistoryEntry[];
 }
@@ -203,6 +243,11 @@ export interface ApartmentDocumentCompatibilityOutcome {
 export interface ApartmentDocumentResolution {
   document: ApartmentDocument | null;
   outcome: ApartmentDocumentCompatibilityOutcome;
+}
+
+export interface CatalogDiscoveryContext {
+  assets: AssetDefinition[];
+  materials: MaterialDefinition[];
 }
 
 const MIGRATION_TIMESTAMP_ISO = '2026-01-01T00:00:00.000Z';
@@ -225,7 +270,6 @@ export function resolveApartmentDocumentCompatibility(
   const quarantinedAtIso = options?.quarantinedAtIso ?? new Date().toISOString();
   const preserveLastKnownGood = (): ApartmentDocument | undefined =>
     options?.lastKnownGood ? structuredClone(options.lastKnownGood) : undefined;
-
   if (!document || typeof document !== 'object') {
     return {
       status: 'quarantined',
@@ -278,6 +322,67 @@ export function resolveApartmentDocumentCompatibility(
   }
 }
 
+export function buildCatalogDiscoveryContext(document: ApartmentDocument): CatalogDiscoveryContext {
+  const assets = [...(document.assetCatalog ?? [])]
+    .filter((asset) => asset.status === 'approved')
+    .sort((left, right) => left.name.localeCompare(right.name));
+  const materials = [...(document.materialCatalog?.entries ?? [])]
+    .filter((material) => material.status === 'approved')
+    .sort((left, right) => left.displayName.localeCompare(right.displayName));
+  return { assets, materials };
+}
+
+export function assertMaterialOverridesAreAllowed(
+  document: ApartmentDocument,
+  assetId: string,
+  materialOverrides: ApartmentEntity['materialOverrides']
+): void {
+  const asset = requireAsset(document, assetId);
+  const catalogMaterials = mapMaterialsById(document);
+  const compatibilityByAssetSlot = groupCompatibilityByAssetAndSlot(document);
+
+  for (const override of materialOverrides) {
+    const slot = findAssetSlot(asset, override.slot);
+    if (!slot) {
+      throw new Error(`Asset ${asset.id} does not support finish slot ${override.slot}`);
+    }
+
+    const hasColor = typeof override.colorHex === 'string' && override.colorHex.length > 0;
+    const hasMaterial = typeof override.materialId === 'string' && override.materialId.length > 0;
+    if (!hasColor && !hasMaterial) {
+      throw new Error(`Finish slot ${override.slot} must declare colorHex or materialId`);
+    }
+
+    if (hasColor && !slot.allowDirectColorOverrides) {
+      throw new Error(`Finish slot ${override.slot} on asset ${asset.id} does not allow direct color overrides`);
+    }
+
+    if (!hasMaterial) {
+      continue;
+    }
+
+    const material = catalogMaterials.get(override.materialId as string);
+    if (!material) {
+      throw new Error(`Unknown material ${override.materialId}`);
+    }
+
+    if (material.compatibleAssetKinds && !material.compatibleAssetKinds.includes(asset.kind)) {
+      throw new Error(`Material ${material.id} is not compatible with asset kind ${asset.kind}`);
+    }
+    if (material.compatibleSlots && !material.compatibleSlots.includes(override.slot)) {
+      throw new Error(`Material ${material.id} is not compatible with slot ${override.slot}`);
+    }
+    if (slot.compatibleMaterialFamilies && !slot.compatibleMaterialFamilies.includes(material.family)) {
+      throw new Error(`Material ${material.id} is not compatible with ${asset.id}.${override.slot}`);
+    }
+
+    const allowedMaterialIds = compatibilityByAssetSlot.get(`${asset.id}::${override.slot}`);
+    if (allowedMaterialIds && !allowedMaterialIds.has(material.id)) {
+      throw new Error(`Material ${material.id} is not compatible with ${asset.id}.${override.slot}`);
+    }
+  }
+}
+
 export function resolveApartmentDocument(document: unknown): ApartmentDocumentResolution {
   if (!document || typeof document !== 'object') {
     return rejectedResolution('unknown', 'Apartment document must be an object');
@@ -289,14 +394,12 @@ export function resolveApartmentDocument(document: unknown): ApartmentDocumentRe
   }
 
   if (candidate.schemaVersion === CURRENT_SCHEMA_VERSION) {
-    return tryValidateResolution(
-      structuredClone(candidate) as ApartmentDocument,
-      {
-        decision: 'accept-as-is',
-        sourceSchemaVersion: CURRENT_SCHEMA_VERSION,
-        targetSchemaVersion: CURRENT_SCHEMA_VERSION
-      }
-    );
+    const current = structuredClone(candidate) as ApartmentDocument;
+    return tryValidateResolution(current, {
+      decision: 'accept-as-is',
+      sourceSchemaVersion: CURRENT_SCHEMA_VERSION,
+      targetSchemaVersion: CURRENT_SCHEMA_VERSION
+    });
   }
 
   if (candidate.schemaVersion !== LEGACY_SCHEMA_VERSION) {
@@ -314,8 +417,9 @@ export function resolveApartmentDocument(document: unknown): ApartmentDocumentRe
     surfaces?: unknown[];
     entities?: Array<Omit<ApartmentEntity, 'materialOverrides'> & { materialOverrides?: FinishSlotState[] }>;
     constraints?: ApartmentDocument['constraints'];
-    materialCatalog?: ApartmentDocument['materialCatalog'];
-    assetCatalog?: Array<Omit<AssetDefinition, 'finishSlots'> & { finishSlots?: string[] }>;
+    materialCatalog?: unknown;
+    assetCatalog?: Array<Omit<AssetDefinition, 'finishSlots'> & { finishSlots?: unknown[] }>;
+    compatibilityMatrix?: CompatibilityRule[];
     waypoints?: ApartmentDocument['waypoints'];
     history?: Array<Partial<ApartmentHistoryEntry> & {
       command?: ApartmentHistoryEntry['command'];
@@ -376,8 +480,9 @@ function migrateLegacyToCurrentDocument(legacy: {
   surfaces?: unknown[];
   entities?: Array<Omit<ApartmentEntity, 'materialOverrides'> & { materialOverrides?: FinishSlotState[] }>;
   constraints?: ApartmentDocument['constraints'];
-  materialCatalog?: ApartmentDocument['materialCatalog'];
-  assetCatalog?: Array<Omit<AssetDefinition, 'finishSlots'> & { finishSlots?: string[] }>;
+  materialCatalog?: unknown;
+  assetCatalog?: Array<Omit<AssetDefinition, 'finishSlots'> & { finishSlots?: unknown[] }>;
+  compatibilityMatrix?: CompatibilityRule[];
   waypoints?: ApartmentDocument['waypoints'];
   history?: Array<Partial<ApartmentHistoryEntry> & {
     command?: ApartmentHistoryEntry['command'];
@@ -398,7 +503,7 @@ function migrateLegacyToCurrentDocument(legacy: {
     migratedAtIso: MIGRATION_TIMESTAMP_ISO
   };
 
-  return {
+  return normalizeCurrentDocument({
     schemaVersion: CURRENT_SCHEMA_VERSION,
     apartmentId: legacy.apartmentId ?? 'unknown-apartment',
     snapshot,
@@ -418,11 +523,14 @@ function migrateLegacyToCurrentDocument(legacy: {
       materialOverrides: Array.isArray(entity.materialOverrides) ? entity.materialOverrides : []
     })),
     constraints: legacy.constraints ?? [],
-    materialCatalog: legacy.materialCatalog,
-    assetCatalog: legacy.assetCatalog?.map((asset) => ({
-      ...asset,
-      finishSlots: mergeFinishSlots(asset.finishSlots, inferredFinishSlotsByAssetId.get(asset.id))
-    })),
+    materialCatalog: normalizeMaterialCatalog(legacy.materialCatalog),
+    assetCatalog: normalizeAssetCatalog(
+      legacy.assetCatalog?.map((asset) => ({
+        ...asset,
+        finishSlots: mergeFinishSlots(asset.finishSlots, inferredFinishSlotsByAssetId.get(asset.id))
+      }))
+    ),
+    compatibilityMatrix: legacy.compatibilityMatrix ?? [],
     waypoints: legacy.waypoints,
     history: legacy.history?.map((entry) => ({
       command: entry.command ?? { type: 'unknown' },
@@ -431,7 +539,169 @@ function migrateLegacyToCurrentDocument(legacy: {
       provenance: entry.provenance ?? { actor: 'system', structuredPlanSummary: 'Migrated from legacy history schema' },
       outcome: entry.outcome ?? { status: 'accepted' }
     }))
+  });
+}
+
+function normalizeCurrentDocument(document: ApartmentDocument): ApartmentDocument {
+  return {
+    ...document,
+    materialCatalog: normalizeMaterialCatalog(document.materialCatalog),
+    assetCatalog: normalizeAssetCatalog(document.assetCatalog),
+    compatibilityMatrix: Array.isArray(document.compatibilityMatrix) ? document.compatibilityMatrix : []
   };
+}
+
+function normalizeMaterialCatalog(materialCatalog: unknown): MaterialCatalog | undefined {
+  if (!materialCatalog || typeof materialCatalog !== 'object') return undefined;
+
+  const candidate = materialCatalog as {
+    entries?: unknown;
+    surfaceDefaults?: unknown;
+    floor?: Partial<MaterialDefinition>;
+    wall?: Partial<MaterialDefinition>;
+    ceiling?: Partial<MaterialDefinition>;
+  };
+
+  if (Array.isArray(candidate.entries)) {
+    return {
+      entries: candidate.entries.map((entry) => normalizeMaterialEntry(entry)),
+      surfaceDefaults: normalizeSurfaceDefaults(candidate.surfaceDefaults)
+    };
+  }
+
+  const floor = normalizeMaterialEntry(candidate.floor, {
+    id: 'material-floor-base',
+    displayName: 'Floor Base',
+    family: 'surface-floor'
+  });
+  const wall = normalizeMaterialEntry(candidate.wall, {
+    id: 'material-wall-base',
+    displayName: 'Wall Base',
+    family: 'surface-wall'
+  });
+  const ceiling = normalizeMaterialEntry(candidate.ceiling, {
+    id: 'material-ceiling-base',
+    displayName: 'Ceiling Base',
+    family: 'surface-ceiling'
+  });
+
+  return {
+    entries: [floor, wall, ceiling],
+    surfaceDefaults: {
+      floor: floor.id,
+      wall: wall.id,
+      ceiling: ceiling.id
+    }
+  };
+}
+
+function normalizeMaterialEntry(
+  material: unknown,
+  defaults?: { id: string; displayName: string; family: string }
+): MaterialDefinition {
+  const candidate = (material && typeof material === 'object' ? material : {}) as Partial<MaterialDefinition>;
+  const id = candidate.id ?? defaults?.id ?? 'material-unknown';
+
+  return {
+    id,
+    displayName: candidate.displayName ?? defaults?.displayName ?? id,
+    family: candidate.family ?? defaults?.family ?? 'generic',
+    baseColorTextureUri: candidate.baseColorTextureUri ?? '/assets/materials/placeholder.jpg',
+    previewColorHex: candidate.previewColorHex,
+    discovery: {
+      aliases: ensureStringArray(candidate.discovery?.aliases),
+      styleTags: ensureStringArray(candidate.discovery?.styleTags),
+      colorTags: ensureStringArray(candidate.discovery?.colorTags)
+    },
+    compatibleAssetKinds: candidate.compatibleAssetKinds,
+    compatibleSlots: ensureStringArray(candidate.compatibleSlots),
+    provenance: {
+      source: candidate.provenance?.source ?? 'migration',
+      revision: candidate.provenance?.revision ?? 'unknown'
+    },
+    status: candidate.status ?? 'approved'
+  };
+}
+
+function normalizeSurfaceDefaults(surfaceDefaults: unknown): Partial<Record<SurfaceKind, string>> {
+  if (!surfaceDefaults || typeof surfaceDefaults !== 'object') return {};
+  const candidate = surfaceDefaults as Partial<Record<SurfaceKind, unknown>>;
+  const normalized: Partial<Record<SurfaceKind, string>> = {};
+
+  for (const kind of SURFACE_KIND_VALUES) {
+    const materialId = candidate[kind];
+    if (typeof materialId === 'string' && materialId.length > 0) {
+      normalized[kind] = materialId;
+    }
+  }
+
+  return normalized;
+}
+
+function normalizeAssetCatalog(assetCatalog: unknown[] | undefined): AssetDefinition[] | undefined {
+  if (!Array.isArray(assetCatalog)) return undefined;
+
+  return assetCatalog.map((assetValue, index) => {
+    const asset = (assetValue && typeof assetValue === 'object'
+      ? assetValue
+      : {}) as Partial<AssetDefinition> & { finishSlots?: unknown };
+
+    return {
+      id: asset.id ?? `asset-${index + 1}`,
+      kind: asset.kind ?? 'furniture',
+      name: asset.name ?? asset.id ?? `Asset ${index + 1}`,
+      widthM: asset.widthM ?? 1,
+      depthM: asset.depthM ?? 1,
+      heightM: asset.heightM ?? 1,
+      finishSlots: normalizeFinishSlots(asset.finishSlots),
+      discovery: {
+        roomFit: normalizeRoomFit(asset.discovery?.roomFit),
+        styleTags: ensureStringArray(asset.discovery?.styleTags),
+        aliases: ensureStringArray(asset.discovery?.aliases),
+        sizeEnvelope: asset.discovery?.sizeEnvelope ?? 'standard'
+      },
+      placement: {
+        anchor: asset.placement?.anchor ?? 'free'
+      },
+      provenance: {
+        source: asset.provenance?.source ?? 'migration',
+        revision: asset.provenance?.revision ?? 'unknown'
+      },
+      status: asset.status ?? 'approved'
+    } satisfies AssetDefinition;
+  });
+}
+
+function normalizeFinishSlots(finishSlots: unknown): AssetFinishSlotDefinition[] {
+  if (!Array.isArray(finishSlots)) return [];
+
+  return finishSlots.map((slot): AssetFinishSlotDefinition => {
+    if (typeof slot === 'string') {
+      return {
+        slot,
+        allowDirectColorOverrides: true
+      };
+    }
+
+    const candidate = slot as Partial<AssetFinishSlotDefinition>;
+    return {
+      slot: candidate.slot ?? 'slot-unknown',
+      displayName: candidate.displayName,
+      allowDirectColorOverrides: candidate.allowDirectColorOverrides ?? true,
+      compatibleMaterialFamilies: ensureStringArray(candidate.compatibleMaterialFamilies),
+      aliases: ensureStringArray(candidate.aliases)
+    };
+  });
+}
+
+function ensureStringArray(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return input.filter((value): value is string => typeof value === 'string' && value.length > 0);
+}
+
+function normalizeRoomFit(input: unknown): string[] {
+  const roomFit = ensureStringArray(input);
+  return roomFit.length > 0 ? roomFit : ['living-room'];
 }
 
 function migrateLegacySurfaces(surfaces: unknown[] | undefined): ApartmentSurface[] {
@@ -550,60 +820,23 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     }
   }
 
-  const materialIds = new Set<string>();
-  if (candidate.materialCatalog) {
-    if (!candidate.materialCatalog.floor?.id) {
-      throw new Error('materialCatalog.floor.id is required');
-    }
-    if (!candidate.materialCatalog.floor?.baseColorTextureUri) {
-      throw new Error('materialCatalog.floor.baseColorTextureUri is required');
-    }
-    if (!candidate.materialCatalog.wall?.id) {
-      throw new Error('materialCatalog.wall.id is required');
-    }
-    if (!candidate.materialCatalog.wall?.baseColorTextureUri) {
-      throw new Error('materialCatalog.wall.baseColorTextureUri is required');
-    }
-    if (!candidate.materialCatalog.ceiling?.id) {
-      throw new Error('materialCatalog.ceiling.id is required');
-    }
-    if (!candidate.materialCatalog.ceiling?.baseColorTextureUri) {
-      throw new Error('materialCatalog.ceiling.baseColorTextureUri is required');
-    }
-
-    materialIds.add(candidate.materialCatalog.floor.id);
-    if (materialIds.has(candidate.materialCatalog.wall.id)) {
-      throw new Error(`materialCatalog id ${candidate.materialCatalog.wall.id} must be unique`);
-    }
-    materialIds.add(candidate.materialCatalog.wall.id);
-    if (materialIds.has(candidate.materialCatalog.ceiling.id)) {
-      throw new Error(`materialCatalog id ${candidate.materialCatalog.ceiling.id} must be unique`);
-    }
-    materialIds.add(candidate.materialCatalog.ceiling.id);
-  }
-
-  const assetCatalogById = new Map<string, AssetDefinition>();
-  if (candidate.assetCatalog) {
-    if (!Array.isArray(candidate.assetCatalog)) {
-      throw new Error('assetCatalog must be an array when provided');
-    }
-
-    for (const asset of candidate.assetCatalog) {
-      if (typeof asset.id !== 'string' || asset.id.length === 0) {
-        throw new Error('asset.id is required and must be a non-empty string');
-      }
-      registerCanonicalId(globalIds, asset.id, 'asset');
-      if (!Array.isArray(asset.finishSlots)) {
-        throw new Error(`asset ${asset.id} finishSlots must be an array`);
-      }
-      assetCatalogById.set(asset.id, asset);
-    }
-  }
-
   if (!Array.isArray(candidate.entities)) throw new Error('entities must be an array');
   if (!candidate.assetCatalog && candidate.entities.length > 0) {
     throw new Error('assetCatalog is required when entities are present');
   }
+
+  const materialCatalogById = candidate.materialCatalog ? assertMaterialCatalog(candidate.materialCatalog) : null;
+  const assetCatalogById = candidate.assetCatalog ? assertAssetCatalog(candidate.assetCatalog) : new Map<string, AssetDefinition>();
+  for (const assetId of assetCatalogById.keys()) {
+    registerCanonicalId(globalIds, assetId, 'asset');
+  }
+  if ((candidate.compatibilityMatrix?.length ?? 0) > 0) {
+    if (assetCatalogById.size === 0 || !materialCatalogById) {
+      throw new Error('compatibilityMatrix requires both assetCatalog and materialCatalog');
+    }
+    assertCompatibilityMatrix(candidate.compatibilityMatrix, assetCatalogById, materialCatalogById);
+  }
+
   const entityIds = new Set<string>();
   for (const entity of candidate.entities) {
     if (typeof entity.id !== 'string' || entity.id.length === 0) {
@@ -624,20 +857,23 @@ function assertApartmentDocument(candidate: ApartmentDocument): void {
     if (!Array.isArray(entity.materialOverrides)) throw new Error(`entity ${entity.id} materialOverrides must be an array`);
     for (const slotState of entity.materialOverrides) {
       assertFinishSlotState(slotState, `entity ${entity.id}`);
-      if (slotState.materialId && materialIds.size > 0 && !materialIds.has(slotState.materialId)) {
+      if (slotState.materialId && materialCatalogById && !materialCatalogById.has(slotState.materialId)) {
         throw new Error(
           `entity ${entity.id} materialOverride slot ${slotState.slot} materialId ${slotState.materialId} not found in materialCatalog`
         );
       }
     }
 
-    const allowedSlots = new Set(asset.finishSlots);
     for (const slotState of entity.materialOverrides) {
-      if (!allowedSlots.has(slotState.slot)) {
+      const slot = findAssetSlot(asset, slotState.slot);
+      if (!slot) {
         throw new Error(
           `entity ${entity.id} materialOverride slot ${slotState.slot} is not defined in asset ${entity.assetId} finishSlots`
         );
       }
+    }
+    if (candidate.materialCatalog && candidate.assetCatalog) {
+      assertMaterialOverridesAreAllowed(candidate, entity.assetId, entity.materialOverrides);
     }
   }
 
@@ -741,6 +977,98 @@ function registerCanonicalId(globalIds: Map<string, string>, id: string, scope: 
   globalIds.set(id, scope);
 }
 
+function assertMaterialCatalog(materialCatalog: MaterialCatalog | undefined): Map<string, MaterialDefinition> {
+  if (!materialCatalog) return new Map();
+  if (!Array.isArray(materialCatalog.entries) || materialCatalog.entries.length === 0) {
+    throw new Error('materialCatalog.entries must be a non-empty array');
+  }
+
+  const byId = new Map<string, MaterialDefinition>();
+  for (const entry of materialCatalog.entries) {
+    if (!entry.id) throw new Error('material.id is required');
+    if (!entry.displayName) throw new Error(`material ${entry.id} displayName is required`);
+    if (!entry.family) throw new Error(`material ${entry.id} family is required`);
+    if (!entry.baseColorTextureUri) throw new Error(`material ${entry.id} baseColorTextureUri is required`);
+    byId.set(entry.id, entry);
+  }
+
+  if (!materialCatalog.surfaceDefaults) {
+    throw new Error('materialCatalog.surfaceDefaults is required');
+  }
+
+  for (const kind of ['floor', 'wall', 'ceiling'] as const) {
+    const id = materialCatalog.surfaceDefaults[kind];
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new Error(`materialCatalog.surfaceDefaults.${kind} is required`);
+    }
+    if (!byId.has(id)) {
+      throw new Error(`materialCatalog.surfaceDefaults.${kind} references unknown materialId ${id}`);
+    }
+  }
+
+  return byId;
+}
+
+function assertAssetCatalog(assetCatalog: AssetDefinition[] | undefined): Map<string, AssetDefinition> {
+  if (!Array.isArray(assetCatalog) || assetCatalog.length === 0) return new Map();
+
+  const byId = new Map<string, AssetDefinition>();
+  for (const asset of assetCatalog) {
+    if (!asset.id) throw new Error('asset.id is required');
+    if (!Array.isArray(asset.finishSlots)) {
+      throw new Error(`asset ${asset.id} finishSlots must be an array`);
+    }
+    if (!asset.discovery?.roomFit?.length) {
+      throw new Error(`asset ${asset.id} discovery.roomFit must be a non-empty array`);
+    }
+    if (!asset.placement?.anchor) {
+      throw new Error(`asset ${asset.id} placement.anchor is required`);
+    }
+    if (!asset.status) {
+      throw new Error(`asset ${asset.id} status is required`);
+    }
+
+    const seenSlots = new Set<string>();
+    for (const slot of asset.finishSlots) {
+      if (!slot.slot) {
+        throw new Error(`asset ${asset.id} finishSlots entries must include slot`);
+      }
+      if (seenSlots.has(slot.slot)) {
+        throw new Error(`asset ${asset.id} finishSlots has duplicate slot ${slot.slot}`);
+      }
+      seenSlots.add(slot.slot);
+    }
+
+    byId.set(asset.id, asset);
+  }
+
+  return byId;
+}
+
+function assertCompatibilityMatrix(
+  compatibilityMatrix: CompatibilityRule[] | undefined,
+  assetsById: Map<string, AssetDefinition>,
+  materialsById: Map<string, MaterialDefinition>
+): void {
+  if (!compatibilityMatrix) return;
+  if (!Array.isArray(compatibilityMatrix)) {
+    throw new Error('compatibilityMatrix must be an array when provided');
+  }
+
+  for (const entry of compatibilityMatrix) {
+    const asset = assetsById.get(entry.assetId);
+    if (!asset) {
+      throw new Error(`compatibilityMatrix entry references unknown assetId ${entry.assetId}`);
+    }
+    if (!findAssetSlot(asset, entry.slot)) {
+      throw new Error(`compatibilityMatrix entry references unknown slot ${entry.slot} on asset ${entry.assetId}`);
+    }
+    if (!materialsById.has(entry.materialId)) {
+      throw new Error(`compatibilityMatrix entry references unknown materialId ${entry.materialId}`);
+    }
+  }
+}
+
 function assertFinishSlotState(slotState: unknown, owner: string): asserts slotState is FinishSlotState {
   if (!slotState || typeof slotState !== 'object') {
     throw new Error(`${owner} slot state must be an object`);
@@ -756,6 +1084,40 @@ function assertFinishSlotState(slotState: unknown, owner: string): asserts slotS
   if (!hasColor && !hasMaterial) {
     throw new Error(`${owner} slot ${candidate.slot} must declare colorHex or materialId`);
   }
+}
+
+function mapMaterialsById(document: ApartmentDocument): Map<string, MaterialDefinition> {
+  const byId = new Map<string, MaterialDefinition>();
+  for (const material of document.materialCatalog?.entries ?? []) {
+    byId.set(material.id, material);
+  }
+  return byId;
+}
+
+function groupCompatibilityByAssetAndSlot(document: ApartmentDocument): Map<string, Set<string>> {
+  const grouped = new Map<string, Set<string>>();
+
+  for (const entry of document.compatibilityMatrix ?? []) {
+    const key = `${entry.assetId}::${entry.slot}`;
+    let materialIds = grouped.get(key);
+    if (!materialIds) {
+      materialIds = new Set<string>();
+      grouped.set(key, materialIds);
+    }
+    materialIds.add(entry.materialId);
+  }
+
+  return grouped;
+}
+
+function requireAsset(document: ApartmentDocument, assetId: string): AssetDefinition {
+  const asset = document.assetCatalog?.find((item) => item.id === assetId);
+  if (!asset) throw new Error(`Unknown asset ${assetId}`);
+  return asset;
+}
+
+function findAssetSlot(asset: AssetDefinition, slotName: string): AssetFinishSlotDefinition | undefined {
+  return asset.finishSlots.find((slot) => slot.slot === slotName);
 }
 
 function collectLegacyAssetFinishSlots(
@@ -824,11 +1186,17 @@ function addFinishSlots(slotsByAssetId: Map<string, Set<string>>, assetId: strin
   }
 }
 
-function mergeFinishSlots(existingSlots: string[] | undefined, inferredSlots: Set<string> | undefined): string[] {
+function mergeFinishSlots(existingSlots: unknown[] | undefined, inferredSlots: Set<string> | undefined): string[] {
   const merged = new Set<string>();
   for (const slot of existingSlots ?? []) {
     if (typeof slot === 'string' && slot.length > 0) {
       merged.add(slot);
+    }
+    if (slot && typeof slot === 'object') {
+      const name = (slot as { slot?: unknown }).slot;
+      if (typeof name === 'string' && name.length > 0) {
+        merged.add(name);
+      }
     }
   }
   for (const slot of inferredSlots ?? []) {

@@ -99,17 +99,89 @@
     }
   ],
   "materialCatalog": {
-    "floor": {
-      "id": "material-floor-base",
-      "baseColorTextureUri": "/assets/materials/floor_from_video.jpg"
-    },
-    "wall": {
-      "id": "material-wall-base",
-      "baseColorTextureUri": "/assets/materials/wall_from_video.jpg"
-    },
-    "ceiling": {
-      "id": "material-ceiling-base",
-      "baseColorTextureUri": "/assets/materials/ceiling_from_video.jpg"
+    "entries": [
+      {
+        "id": "material-floor-base",
+        "displayName": "Warm Oak Floor",
+        "family": "surface-floor",
+        "baseColorTextureUri": "/assets/materials/floor_from_video.jpg",
+        "previewColorHex": "#425466",
+        "discovery": {
+          "aliases": ["oak", "floor"],
+          "styleTags": ["warm", "base"],
+          "colorTags": ["brown", "neutral"]
+        },
+        "compatibleAssetKinds": ["furniture"],
+        "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+        "status": "approved"
+      },
+      {
+        "id": "material-wall-base",
+        "displayName": "Linen Wall",
+        "family": "surface-wall",
+        "baseColorTextureUri": "/assets/materials/wall_from_video.jpg",
+        "previewColorHex": "#d9d3c6",
+        "discovery": {
+          "aliases": ["wall", "base"],
+          "styleTags": ["neutral"],
+          "colorTags": ["ivory"]
+        },
+        "compatibleAssetKinds": ["furniture"],
+        "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+        "status": "approved"
+      },
+      {
+        "id": "material-ceiling-base",
+        "displayName": "Matte Ceiling",
+        "family": "surface-ceiling",
+        "baseColorTextureUri": "/assets/materials/ceiling_from_video.jpg",
+        "previewColorHex": "#f3f0e9",
+        "discovery": {
+          "aliases": ["ceiling", "base"],
+          "styleTags": ["neutral"],
+          "colorTags": ["white"]
+        },
+        "compatibleAssetKinds": ["furniture"],
+        "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+        "status": "approved"
+      },
+      {
+        "id": "material-upholstery-blue",
+        "displayName": "Cobalt Upholstery",
+        "family": "fabric",
+        "baseColorTextureUri": "/assets/materials/wall_from_video.jpg",
+        "previewColorHex": "#1d4ed8",
+        "discovery": {
+          "aliases": ["blue", "sofa blue"],
+          "styleTags": ["modern"],
+          "colorTags": ["blue"]
+        },
+        "compatibleAssetKinds": ["furniture"],
+        "compatibleSlots": ["upholstery"],
+        "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+        "status": "approved"
+      },
+      {
+        "id": "material-table-top-oak",
+        "displayName": "Oak Table Top",
+        "family": "wood",
+        "baseColorTextureUri": "/assets/materials/floor_from_video.jpg",
+        "previewColorHex": "#9b7a55",
+        "discovery": {
+          "aliases": ["oak", "table top"],
+          "styleTags": ["warm"],
+          "colorTags": ["brown"]
+        },
+        "compatibleAssetKinds": ["furniture"],
+        "compatibleSlots": ["top"],
+        "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+        "status": "approved"
+      }
+    ],
+    "surfaceDefaults": {
+      "floor": "material-floor-base",
+      "wall": "material-wall-base",
+      "ceiling": "material-ceiling-base"
     }
   },
   "assetCatalog": [
@@ -120,7 +192,32 @@
       "widthM": 1.8,
       "depthM": 0.9,
       "heightM": 0.86,
-      "finishSlots": ["upholstery", "frame"]
+      "finishSlots": [
+        {
+          "slot": "upholstery",
+          "displayName": "Upholstery",
+          "allowDirectColorOverrides": true,
+          "compatibleMaterialFamilies": ["fabric"],
+          "aliases": ["fabric", "cover"]
+        },
+        {
+          "slot": "frame",
+          "displayName": "Frame",
+          "allowDirectColorOverrides": true,
+          "compatibleMaterialFamilies": ["wood", "metal"]
+        }
+      ],
+      "discovery": {
+        "roomFit": ["living-room"],
+        "styleTags": ["modern"],
+        "aliases": ["sofa", "couch"],
+        "sizeEnvelope": "standard"
+      },
+      "placement": {
+        "anchor": "free"
+      },
+      "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+      "status": "approved"
     },
     {
       "id": "asset-coffee-table-round",
@@ -129,7 +226,43 @@
       "widthM": 0.8,
       "depthM": 0.8,
       "heightM": 0.42,
-      "finishSlots": ["top", "base"]
+      "finishSlots": [
+        {
+          "slot": "top",
+          "displayName": "Top",
+          "allowDirectColorOverrides": false,
+          "compatibleMaterialFamilies": ["wood", "stone"]
+        },
+        {
+          "slot": "base",
+          "displayName": "Base",
+          "allowDirectColorOverrides": true,
+          "compatibleMaterialFamilies": ["metal", "wood"]
+        }
+      ],
+      "discovery": {
+        "roomFit": ["living-room"],
+        "styleTags": ["modern"],
+        "aliases": ["coffee table", "table"],
+        "sizeEnvelope": "compact"
+      },
+      "placement": {
+        "anchor": "free"
+      },
+      "provenance": { "source": "seed-catalog", "revision": "2026.03.25" },
+      "status": "approved"
+    }
+  ],
+  "compatibilityMatrix": [
+    {
+      "assetId": "asset-sofa-2seat",
+      "slot": "upholstery",
+      "materialId": "material-upholstery-blue"
+    },
+    {
+      "assetId": "asset-coffee-table-round",
+      "slot": "top",
+      "materialId": "material-table-top-oak"
     }
   ],
   "waypoints": [
