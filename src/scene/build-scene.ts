@@ -232,6 +232,10 @@ function createPreviewObject(document: ApartmentDocument, command: ApartmentComm
     return mesh;
   }
 
+  if (command.type === 'update_surface_material' || command.type === 'batch_apply') {
+    return null;
+  }
+
   const previewDocument = applyApartmentCommand(document, command);
   const previewEntityId = command.type === 'add_entity' ? command.entity.id : command.entityId;
   const previewEntity = previewDocument.entities.find((entity) => entity.id === previewEntityId);

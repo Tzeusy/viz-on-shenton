@@ -510,8 +510,12 @@ function extractAffectedEntityId(command: ApartmentCommand) {
       return command.entity.id;
     case 'update_entity_transform':
     case 'update_entity_material':
+    case 'replace_entity_asset':
     case 'remove_entity':
       return command.entityId;
+    case 'update_surface_material':
+    case 'batch_apply':
+      return undefined;
     default: {
       const exhaustive: never = command;
       return (exhaustive as { entityId?: string }).entityId;
@@ -532,8 +536,14 @@ function describeCommand(command: ApartmentCommand, document: ApartmentDocument)
       return 'Preview material change';
     case 'update_entity_transform':
       return 'Preview transform change';
+    case 'replace_entity_asset':
+      return 'Preview asset replacement';
+    case 'update_surface_material':
+      return 'Preview surface finish change';
     case 'remove_entity':
       return 'Preview removal';
+    case 'batch_apply':
+      return `Preview batch (${command.commands.length} commands)`;
     default: {
       const exhaustive: never = command;
       return `Preview ${(exhaustive as { type: string }).type}`;
@@ -560,6 +570,18 @@ function describePreviewDetail(command: ApartmentCommand | undefined, document: 
   if (command.type === 'update_entity_material') {
     const color = command.materialOverrides.find((override) => override.colorHex)?.colorHex ?? 'catalog material';
     return `Apply ${color} to ${command.entityId}.`;
+  }
+
+  if (command.type === 'replace_entity_asset') {
+    return `Replace ${command.entityId} with ${command.assetId}.`;
+  }
+
+  if (command.type === 'update_surface_material') {
+    return `Update ${command.surfaceId} finish slots.`;
+  }
+
+  if (command.type === 'batch_apply') {
+    return `Apply ${command.commands.length} deterministic edits in one batch.`;
   }
 
   const entity = document.entities.find((item) => item.id === command.entityId);

@@ -166,14 +166,14 @@ describe('applyApartmentCommand', () => {
 
   it('returns stable schema payloads for unsupported command family', () => {
     const apartment = validateApartmentDocument(apartmentFixture);
-    const result = validateApartmentCommand(apartment, { type: 'batch_apply' });
+    const result = validateApartmentCommand(apartment, { type: 'teleport_entity' });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errors[0]).toMatchObject({
       code: APARTMENT_COMMAND_VALIDATION_CODES.unsupportedCommandFamily,
       stage: 'schema',
-      commandType: 'batch_apply'
+      commandType: 'teleport_entity'
     });
   });
 
@@ -294,5 +294,170 @@ describe('applyApartmentCommand', () => {
         materialOverrides: [{ slot: 'top', colorHex: '#d97706' }]
       })
     ).toThrow('does not allow direct color overrides');
+  });
+
+  it('replaces an entity asset with reversible history', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(
+      apartment,
+      makeAddSofaCommand({
+        materialOverrides: [
+          { slot: 'upholstery', colorHex: '#334155' },
+          { slot: 'frame', colorHex: '#64748b' }
+        ]
+      })
+    );
+
+    const replaced = applyApartmentCommand(withEntity, {
+      type: 'replace_entity_asset',
+      entityId: 'entity-sofa-1',
+      assetId: 'asset-coffee-table-round',
+      materialOverrides: [{ slot: 'top', materialId: 'material-table-top-oak' }]
+    });
+
+    expect(replaced.entities[0]).toMatchObject({
+      id: 'entity-sofa-1',
+      assetId: 'asset-coffee-table-round',
+      materialOverrides: [{ slot: 'top', materialId: 'material-table-top-oak' }]
+    });
+    expect(replaced.history?.at(-1)?.command.type).toBe('replace_entity_asset');
+    expect(replaced.history?.at(-1)?.inverse.type).toBe('replace_entity_asset');
+
+    const undone = undoLastApartmentCommand(replaced);
+    expect(undone.entities[0]).toMatchObject({
+      id: 'entity-sofa-1',
+      assetId: 'asset-sofa-2seat',
+      materialOverrides: [
+        { slot: 'upholstery', colorHex: '#334155' },
+        { slot: 'frame', colorHex: '#64748b' }
+      ]
+    });
+  });
+
+  it('updates a surface finish state with reversible history', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const updated = applyApartmentCommand(apartment, {
+      type: 'update_surface_material',
+      surfaceId: 'surface-wall-main',
+      finishState: [{ slot: 'base', colorHex: '#f1f5f9' }]
+    });
+
+    expect(updated.surfaces.find((surface) => surface.id === 'surface-wall-main')?.finishState).toEqual([
+      { slot: 'base', colorHex: '#f1f5f9' }
+    ]);
+    expect(updated.history?.at(-1)?.command.type).toBe('update_surface_material');
+    expect(updated.history?.at(-1)?.inverse.type).toBe('update_surface_material');
+
+    const undone = undoLastApartmentCommand(updated);
+    expect(undone.surfaces.find((surface) => surface.id === 'surface-wall-main')?.finishState).toEqual([
+      { slot: 'base', materialId: 'material-wall-base' }
+    ]);
+  });
+
+  it('rejects incompatible surface material updates with machine-readable errors', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    let thrown: unknown;
+    try {
+      applyApartmentCommand(apartment, {
+        type: 'update_surface_material',
+        surfaceId: 'surface-floor-main',
+        finishState: [{ slot: 'base', materialId: 'material-wall-base' }]
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ApartmentCommandValidationError);
+    if (!(thrown instanceof ApartmentCommandValidationError)) return;
+    expect(thrown.payload).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.incompatibleSurfaceMaterial,
+      stage: 'policy',
+      surfaceId: 'surface-floor-main',
+      materialId: 'material-wall-base'
+    });
+  });
+
+  it('rejects undeclared surface slots with machine-readable errors', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    let thrown: unknown;
+    try {
+      applyApartmentCommand(apartment, {
+        type: 'update_surface_material',
+        surfaceId: 'surface-wall-main',
+        finishState: [{ slot: 'accent', colorHex: '#111827' }]
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ApartmentCommandValidationError);
+    if (!(thrown instanceof ApartmentCommandValidationError)) return;
+    expect(thrown.payload).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.surfaceSlotUndeclared,
+      stage: 'policy',
+      surfaceId: 'surface-wall-main',
+      slot: 'accent'
+    });
+  });
+
+  it('applies batch commands atomically and records reversible batch history', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const updated = applyApartmentCommand(apartment, {
+      type: 'batch_apply',
+      commands: [
+        makeAddSofaCommand(),
+        {
+          type: 'update_entity_material',
+          entityId: 'entity-sofa-1',
+          materialOverrides: [{ slot: 'upholstery', colorHex: '#1d4ed8' }]
+        }
+      ]
+    });
+
+    expect(updated.entities).toHaveLength(1);
+    expect(updated.entities[0].materialOverrides).toEqual([{ slot: 'upholstery', colorHex: '#1d4ed8' }]);
+    expect(updated.history).toHaveLength(1);
+    expect(updated.history?.[0].command.type).toBe('batch_apply');
+    expect(updated.history?.[0].inverse.type).toBe('batch_apply');
+
+    const undone = undoLastApartmentCommand(updated);
+    expect(undone.entities).toHaveLength(0);
+  });
+
+  it('rejects a failing batch atomically with structured error metadata', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+
+    let thrown: unknown;
+    try {
+      applyApartmentCommand(apartment, {
+        type: 'batch_apply',
+        commands: [
+          makeAddSofaCommand(),
+          {
+            type: 'update_entity_transform',
+            entityId: 'missing-entity',
+            patch: {
+              positionM: { x: 1, z: 1 }
+            }
+          }
+        ]
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ApartmentCommandValidationError);
+    if (!(thrown instanceof ApartmentCommandValidationError)) return;
+    expect(thrown.payload).toMatchObject({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.unknownEntity,
+      stage: 'existence',
+      entityId: 'missing-entity',
+      commandIndex: 1,
+      commandType: 'update_entity_transform'
+    });
+    expect(apartment.entities).toHaveLength(0);
+    expect(apartment.history).toEqual([]);
   });
 });

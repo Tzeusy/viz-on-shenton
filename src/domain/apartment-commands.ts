@@ -1,9 +1,9 @@
 import type {
-  ApartmentConstraint,
   ApartmentDocument,
   ApartmentEntity,
   ApartmentHistoryEntry,
   AssetDefinition,
+  FinishSlotState,
   Opening,
   PointPx,
   Space
@@ -11,7 +11,7 @@ import type {
 import { assertMaterialOverridesAreAllowed } from './apartment-document';
 import { deriveApartmentGeometry, pxPointToWorld } from '../scene/apartment-geometry';
 
-export type ApartmentCommand =
+export type SingleApartmentCommand =
   | {
       type: 'add_entity';
       entity: ApartmentEntity;
@@ -33,6 +33,24 @@ export type ApartmentCommand =
   | {
       type: 'remove_entity';
       entityId: string;
+    }
+  | {
+      type: 'replace_entity_asset';
+      entityId: string;
+      assetId: string;
+      materialOverrides?: ApartmentEntity['materialOverrides'];
+    }
+  | {
+      type: 'update_surface_material';
+      surfaceId: string;
+      finishState: FinishSlotState[];
+    };
+
+export type ApartmentCommand =
+  | SingleApartmentCommand
+  | {
+      type: 'batch_apply';
+      commands: SingleApartmentCommand[];
     };
 
 export type ApartmentCommandValidationStage = 'schema' | 'existence' | 'constraint' | 'policy' | 'commit-eligibility';
@@ -43,15 +61,21 @@ export const APARTMENT_COMMAND_VALIDATION_CODES = {
   invalidFieldValue: 'validation.schema.invalid_field_value',
   unknownEntity: 'validation.existence.entity_not_found',
   unknownAsset: 'validation.existence.asset_not_found',
+  unknownMaterial: 'validation.existence.material_not_found',
   unknownSpace: 'validation.existence.space_not_found',
   unknownOpening: 'validation.existence.opening_not_found',
+  unknownSurface: 'validation.existence.surface_not_found',
   outsideShell: 'validation.constraint.outside_shell',
   outsideAnchorSpace: 'validation.constraint.outside_anchor_space',
   openingClearanceViolation: 'validation.constraint.opening_clearance_violation',
   entityOverlap: 'validation.constraint.entity_overlap',
   unsupportedFinishSlot: 'validation.policy.unsupported_finish_slot',
+  surfaceSlotUndeclared: 'validation.policy.surface_slot_undeclared',
+  incompatibleSurfaceMaterial: 'validation.policy.incompatible_surface_material',
   missingMaterialOverrideValue: 'validation.policy.material_override_missing_value',
-  duplicateEntityId: 'validation.commit_eligibility.duplicate_entity_id'
+  duplicateEntityId: 'validation.commit_eligibility.duplicate_entity_id',
+  batchRequiresCommands: 'validation.schema.batch_requires_commands',
+  nestedBatchUnsupported: 'validation.schema.nested_batch_unsupported'
 } as const;
 
 export type ApartmentCommandValidationCode =
@@ -68,6 +92,8 @@ export interface ApartmentCommandValidationPayload {
   spaceId?: string;
   assetId?: string;
   surfaceId?: string;
+  materialId?: string;
+  slot?: string;
   openingId?: string;
 }
 
@@ -80,6 +106,7 @@ export class ApartmentCommandValidationError extends Error {
   constructor(payload: ApartmentCommandValidationPayload) {
     super(payload.summary);
     this.name = 'ApartmentCommandValidationError';
+    Object.setPrototypeOf(this, new.target.prototype);
     this.payload = payload;
     this.code = payload.code;
     this.stage = payload.stage;
@@ -179,6 +206,10 @@ export function sortApartmentCommandValidationErrors(
     if (assetOrder !== 0) return assetOrder;
     const surfaceOrder = compareLex(left.surfaceId ?? '', right.surfaceId ?? '');
     if (surfaceOrder !== 0) return surfaceOrder;
+    const materialOrder = compareLex(left.materialId ?? '', right.materialId ?? '');
+    if (materialOrder !== 0) return materialOrder;
+    const slotOrder = compareLex(left.slot ?? '', right.slot ?? '');
+    if (slotOrder !== 0) return slotOrder;
     const openingOrder = compareLex(left.openingId ?? '', right.openingId ?? '');
     if (openingOrder !== 0) return openingOrder;
     const fieldOrder = compareLex(left.field ?? '', right.field ?? '');
@@ -217,18 +248,7 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
       ensureEntityCanBePlaced(document, command.entity);
       ensureMaterialOverridesAreAllowed(document, command.entity.assetId, command.entity.materialOverrides);
       document.entities.push(structuredClone(command.entity));
-      return {
-        command,
-        inverse: { type: 'remove_entity', entityId: command.entity.id },
-        recordedAtIso,
-        provenance: {
-          actor: 'runtime',
-          structuredPlanSummary: 'Deterministic command application'
-        },
-        outcome: {
-          status: 'accepted'
-        }
-      };
+      return acceptedHistoryEntry(command, { type: 'remove_entity', entityId: command.entity.id }, recordedAtIso);
     }
     case 'update_entity_transform': {
       const entity = findEntity(document, command.entityId);
@@ -237,9 +257,9 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
       if (typeof command.patch.rotationDeg === 'number') entity.rotationDeg = command.patch.rotationDeg;
       if (command.patch.anchorSpaceId) entity.anchorSpaceId = command.patch.anchorSpaceId;
       ensureEntityCanBePlaced(document, entity, entity.id);
-      return {
+      return acceptedHistoryEntry(
         command,
-        inverse: {
+        {
           type: 'update_entity_transform',
           entityId: entity.id,
           patch: {
@@ -248,37 +268,113 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
             anchorSpaceId: previous.anchorSpaceId
           }
         },
-        recordedAtIso,
-        provenance: {
-          actor: 'runtime',
-          structuredPlanSummary: 'Deterministic command application'
-        },
-        outcome: {
-          status: 'accepted'
-        }
-      };
+        recordedAtIso
+      );
     }
     case 'update_entity_material': {
       const entity = findEntity(document, command.entityId);
       ensureMaterialOverridesAreAllowed(document, entity.assetId, command.materialOverrides);
       const previous = structuredClone(entity.materialOverrides);
       entity.materialOverrides = structuredClone(command.materialOverrides);
-      return {
+      return acceptedHistoryEntry(
         command,
-        inverse: {
+        {
           type: 'update_entity_material',
           entityId: entity.id,
           materialOverrides: previous
         },
-        recordedAtIso,
-        provenance: {
-          actor: 'runtime',
-          structuredPlanSummary: 'Deterministic command application'
+        recordedAtIso
+      );
+    }
+    case 'replace_entity_asset': {
+      const entity = findEntity(document, command.entityId);
+      const replacementAsset = requireAsset(document, command.assetId);
+      const replacementSlots = new Set(replacementAsset.finishSlots.map((slot) => slot.slot));
+      const previousAssetId = entity.assetId;
+      const previousMaterialOverrides = structuredClone(entity.materialOverrides);
+      const proposedOverrides = command.materialOverrides
+        ? structuredClone(command.materialOverrides)
+        : previousMaterialOverrides.filter((override) => replacementSlots.has(override.slot));
+
+      ensureMaterialOverridesAreAllowed(document, replacementAsset.id, proposedOverrides);
+      entity.assetId = replacementAsset.id;
+      entity.materialOverrides = proposedOverrides;
+      ensureEntityCanBePlaced(document, entity, entity.id);
+
+      return acceptedHistoryEntry(
+        command,
+        {
+          type: 'replace_entity_asset',
+          entityId: entity.id,
+          assetId: previousAssetId,
+          materialOverrides: previousMaterialOverrides
         },
-        outcome: {
-          status: 'accepted'
+        recordedAtIso
+      );
+    }
+    case 'update_surface_material': {
+      const surface = requireSurface(document, command.surfaceId);
+      ensureSurfaceFinishStateIsAllowed(document, surface, command.finishState);
+      const previousFinishState = structuredClone(surface.finishState);
+      surface.finishState = structuredClone(command.finishState);
+      return acceptedHistoryEntry(
+        command,
+        {
+          type: 'update_surface_material',
+          surfaceId: surface.id,
+          finishState: previousFinishState
+        },
+        recordedAtIso
+      );
+    }
+    case 'batch_apply': {
+      if (command.commands.length === 0) {
+        throw validationError({
+          code: APARTMENT_COMMAND_VALIDATION_CODES.batchRequiresCommands,
+          stage: 'schema',
+          summary: 'batch_apply must include at least one command',
+          commandType: command.type,
+          field: 'commands'
+        });
+      }
+
+      const inverseCommands: SingleApartmentCommand[] = [];
+      for (const [commandIndex, nestedCommand] of command.commands.entries()) {
+        const nestedCandidate = nestedCommand as ApartmentCommand;
+        if (nestedCandidate.type === 'batch_apply') {
+          throw validationError({
+            code: APARTMENT_COMMAND_VALIDATION_CODES.nestedBatchUnsupported,
+            stage: 'schema',
+            summary: 'Nested batch_apply is unsupported in v1',
+            commandType: 'batch_apply',
+            commandIndex
+          });
         }
-      };
+
+        try {
+          const nestedEntry = applyMutableCommand(document, nestedCommand);
+          const nestedInverse = nestedEntry.inverse as SingleApartmentCommand;
+          inverseCommands.unshift(structuredClone(nestedInverse));
+        } catch (error) {
+          if (error instanceof ApartmentCommandValidationError) {
+            throw validationError({
+              ...error.payload,
+              commandIndex: error.payload.commandIndex ?? commandIndex,
+              commandType: error.payload.commandType ?? nestedCommand.type
+            });
+          }
+          throw error;
+        }
+      }
+
+      return acceptedHistoryEntry(
+        command,
+        {
+          type: 'batch_apply',
+          commands: inverseCommands
+        },
+        recordedAtIso
+      );
     }
     case 'remove_entity': {
       const index = document.entities.findIndex((entity) => entity.id === command.entityId);
@@ -292,18 +388,7 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
         });
       }
       const [removed] = document.entities.splice(index, 1);
-      return {
-        command,
-        inverse: { type: 'add_entity', entity: removed },
-        recordedAtIso,
-        provenance: {
-          actor: 'runtime',
-          structuredPlanSummary: 'Deterministic command application'
-        },
-        outcome: {
-          status: 'accepted'
-        }
-      };
+      return acceptedHistoryEntry(command, { type: 'add_entity', entity: removed }, recordedAtIso);
     }
     default: {
       const exhaustive: never = command;
@@ -316,6 +401,25 @@ function applyMutableCommand(document: ApartmentDocument, command: ApartmentComm
       });
     }
   }
+}
+
+function acceptedHistoryEntry(
+  command: ApartmentCommand,
+  inverse: ApartmentCommand,
+  recordedAtIso: string
+): ApartmentHistoryEntry {
+  return {
+    command,
+    inverse,
+    recordedAtIso,
+    provenance: {
+      actor: 'runtime',
+      structuredPlanSummary: 'Deterministic command application'
+    },
+    outcome: {
+      status: 'accepted'
+    }
+  };
 }
 
 function ensureMaterialOverridesAreAllowed(
@@ -348,6 +452,88 @@ function ensureMaterialOverridesAreAllowed(
   }
 
   assertMaterialOverridesAreAllowed(document, assetId, materialOverrides);
+}
+
+function ensureSurfaceFinishStateIsAllowed(
+  document: ApartmentDocument,
+  surface: ApartmentDocument['surfaces'][number],
+  finishState: FinishSlotState[]
+) {
+  const allowedSlots = new Set(surface.finishState.map((slotState) => slotState.slot));
+  const materialFamilyById = buildMaterialFamilyIndex(document);
+  const surfaceFamily = `surface-${surface.kind}`;
+  const enforceFamilyMatch = surface.kind === 'floor' || surface.kind === 'wall' || surface.kind === 'ceiling';
+
+  for (let index = 0; index < finishState.length; index += 1) {
+    const slotState = finishState[index];
+    const fieldPrefix = `finishState[${index}]`;
+
+    if (!slotState.slot || slotState.slot.length === 0) {
+      throw validationError({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.invalidFieldValue,
+        stage: 'schema',
+        summary: `${fieldPrefix}.slot is required`,
+        field: `${fieldPrefix}.slot`,
+        surfaceId: surface.id
+      });
+    }
+
+    if (!slotState.colorHex && !slotState.materialId) {
+      throw validationError({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.missingMaterialOverrideValue,
+        stage: 'schema',
+        summary: `${fieldPrefix} must declare colorHex or materialId`,
+        field: fieldPrefix,
+        surfaceId: surface.id,
+        slot: slotState.slot
+      });
+    }
+
+    if (!allowedSlots.has(slotState.slot)) {
+      throw validationError({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.surfaceSlotUndeclared,
+        stage: 'policy',
+        summary: `Surface ${surface.id} does not declare slot ${slotState.slot}`,
+        surfaceId: surface.id,
+        slot: slotState.slot
+      });
+    }
+
+    if (!slotState.materialId) {
+      continue;
+    }
+
+    const materialFamily = materialFamilyById.get(slotState.materialId);
+    if (!materialFamily) {
+      throw validationError({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.unknownMaterial,
+        stage: 'existence',
+        summary: `Unknown material ${slotState.materialId}`,
+        surfaceId: surface.id,
+        materialId: slotState.materialId,
+        slot: slotState.slot
+      });
+    }
+
+    if (enforceFamilyMatch && materialFamily !== surfaceFamily) {
+      throw validationError({
+        code: APARTMENT_COMMAND_VALIDATION_CODES.incompatibleSurfaceMaterial,
+        stage: 'policy',
+        summary: `Material ${slotState.materialId} is not compatible with surface ${surface.id}`,
+        surfaceId: surface.id,
+        materialId: slotState.materialId,
+        slot: slotState.slot
+      });
+    }
+  }
+}
+
+function buildMaterialFamilyIndex(document: ApartmentDocument): Map<string, string> {
+  const families = new Map<string, string>();
+  for (const material of document.materialCatalog?.entries ?? []) {
+    families.set(material.id, material.family);
+  }
+  return families;
 }
 
 function findEntity(document: ApartmentDocument, entityId: string): ApartmentEntity {
@@ -459,6 +645,19 @@ function requireOpening(openings: Opening[], openingId: string): Opening {
     });
   }
   return opening;
+}
+
+function requireSurface(document: ApartmentDocument, surfaceId: string): ApartmentDocument['surfaces'][number] {
+  const surface = document.surfaces.find((item) => item.id === surfaceId);
+  if (!surface) {
+    throw validationError({
+      code: APARTMENT_COMMAND_VALIDATION_CODES.unknownSurface,
+      stage: 'existence',
+      summary: `Surface ${surfaceId} was not found`,
+      surfaceId
+    });
+  }
+  return surface;
 }
 
 function openingSegmentWorld(footprintPx: PointPx[], opening: Opening, geometry: ReturnType<typeof deriveApartmentGeometry>) {
@@ -645,6 +844,73 @@ function parseApartmentCommand(command: unknown): ApartmentCommandValidationResu
         }
       }
       return { ok: true, command: command as ApartmentCommand };
+    }
+    case 'replace_entity_asset': {
+      if (typeof command.entityId !== 'string' || command.entityId.length === 0) {
+        return missingField('entityId', commandType);
+      }
+      if (typeof command.assetId !== 'string' || command.assetId.length === 0) {
+        return missingField('assetId', commandType);
+      }
+      if (typeof command.materialOverrides === 'undefined') {
+        return { ok: true, command: command as ApartmentCommand };
+      }
+      if (!Array.isArray(command.materialOverrides)) {
+        return invalidValue('materialOverrides', commandType, 'Material overrides must be an array');
+      }
+      for (let index = 0; index < command.materialOverrides.length; index += 1) {
+        const override = command.materialOverrides[index];
+        if (!isRecord(override) || typeof override.slot !== 'string' || override.slot.length === 0) {
+          return invalidValue(`materialOverrides[${index}].slot`, commandType, 'Material override slot is required');
+        }
+      }
+      return { ok: true, command: command as ApartmentCommand };
+    }
+    case 'update_surface_material': {
+      if (typeof command.surfaceId !== 'string' || command.surfaceId.length === 0) {
+        return missingField('surfaceId', commandType);
+      }
+      if (!Array.isArray(command.finishState)) {
+        return invalidValue('finishState', commandType, 'finishState must be an array');
+      }
+      for (let index = 0; index < command.finishState.length; index += 1) {
+        const override = command.finishState[index];
+        if (!isRecord(override) || typeof override.slot !== 'string' || override.slot.length === 0) {
+          return invalidValue(`finishState[${index}].slot`, commandType, 'Finish slot is required');
+        }
+      }
+      return { ok: true, command: command as ApartmentCommand };
+    }
+    case 'batch_apply': {
+      if (!Array.isArray(command.commands)) {
+        return invalidValue('commands', commandType, 'batch_apply commands must be an array');
+      }
+      if (command.commands.length === 0) {
+        return invalidValue('commands', commandType, 'batch_apply must include at least one command');
+      }
+      const parsedCommands: SingleApartmentCommand[] = [];
+      for (let index = 0; index < command.commands.length; index += 1) {
+        const nested = parseApartmentCommand(command.commands[index]);
+        if (!nested.ok) {
+          const first = nested.errors[0];
+          return failure({
+            ...first,
+            commandType,
+            field: first.field ? `commands[${index}].${first.field}` : `commands[${index}]`
+          });
+        }
+        if (nested.command.type === 'batch_apply') {
+          return invalidValue(`commands[${index}]`, commandType, 'Nested batch_apply is unsupported in v1');
+        }
+        parsedCommands.push(nested.command);
+      }
+      return {
+        ok: true,
+        command: {
+          type: 'batch_apply',
+          commands: parsedCommands
+        }
+      };
     }
     case 'remove_entity': {
       if (typeof command.entityId !== 'string' || command.entityId.length === 0) {
