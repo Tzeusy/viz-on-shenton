@@ -462,4 +462,30 @@ describe('applyApartmentCommand', () => {
     expect(apartment.entities).toHaveLength(0);
     expect(apartment.history).toEqual([]);
   });
+
+  it('rejects material overrides that reference uncatalogued material IDs', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(() =>
+      applyApartmentCommand(withEntity, {
+        type: 'update_entity_material',
+        entityId: 'entity-sofa-1',
+        materialOverrides: [{ slot: 'upholstery', materialId: 'material-not-in-catalog' }]
+      })
+    ).toThrow('Unknown material material-not-in-catalog');
+  });
+
+  it('rejects material overrides that violate declared compatibility matrix rules', () => {
+    const apartment = validateApartmentDocument(apartmentFixture);
+    const withEntity = applyApartmentCommand(apartment, makeAddSofaCommand());
+
+    expect(() =>
+      applyApartmentCommand(withEntity, {
+        type: 'update_entity_material',
+        entityId: 'entity-sofa-1',
+        materialOverrides: [{ slot: 'upholstery', materialId: 'material-floor-base' }]
+      })
+    ).toThrow('Material material-floor-base is not compatible with asset-sofa-2seat.upholstery');
+  });
 });
