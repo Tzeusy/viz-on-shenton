@@ -2,6 +2,19 @@ node_modules/
 dist/
 logs/
 
+# Public-safety local state and secret-bearing files
+.beads/
+.claude/
+.opencode/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
 # Dolt database files (added by bd init)
 .dolt/
 *.db
