@@ -23,6 +23,8 @@
 - Planner context compaction authority now lives in `src/assistant/planner-context.ts` with governance-pinned `PLANNER_CONTEXT_BUDGET_POLICY_VERSION` (`planner-context-budget/v1`) and deterministic compaction metadata; tests are in `tests/assistant/planner-context.test.ts`.
 - Planner/UI catalog parity authority lives in `src/domain/planner-ui-catalog-parity.ts`; `create-viewer-app` preview staging now routes candidates through `evaluatePlannerUiCatalogParity` and surfaces `parity_mismatch` as explicit non-commit HUD/runtime state.
 - Catalog validation now treats `public/data/apartment.json` as compatibility authority: curated asset entries require `discovery`/`placement`/`provenance`, curated materials require discovery/provenance + compatibility fields, and `compatibilityMatrix.rules` is required when both asset and material catalogs are present.
+- Git history includes former `.beads/backup/*.jsonl` snapshots with owner/actor identifiers; making the existing repository public exposes that history unless rewritten.
+- Even after branch/tag history rewrites, GitHub hidden PR refs (`refs/pull/*/head`) can retain pre-rewrite commits and cannot be deleted via `git push` (`deny updating a hidden ref`); full purge requires GitHub-side cleanup or migrating to a fresh repository.
 
 <!-- BEGIN BEADS INTEGRATION -->
 ## Issue Tracking with bd (beads)

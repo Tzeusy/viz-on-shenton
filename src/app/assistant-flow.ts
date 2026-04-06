@@ -178,7 +178,7 @@ function resolveAddSofaRequest(normalized: string, input: ResolveAssistantTurnIn
 
   const anchorSpaceId = input.selectionContext.selectedAnchorSpaceId ?? 'space-living-dining';
   const nextSuffix = input.document.entities.length + 1;
-  const candidates: AssistantCandidatePlan[] = [
+  const candidates = ([
     {
       optionLabel: 'Option 1',
       command: {
@@ -211,7 +211,7 @@ function resolveAddSofaRequest(normalized: string, input: ResolveAssistantTurnIn
       },
       rationale: 'Rotated to open a clearer path to nearby openings.'
     }
-  ].filter((candidate) => validateApartmentCommand(input.document, candidate.command).ok);
+  ] satisfies AssistantCandidatePlan[]).filter((candidate) => validateApartmentCommand(input.document, candidate.command).ok);
 
   if (candidates.length === 0) {
     return reject('validation.no_safe_candidates', 'No safe sofa placement was found for the current constraints.');
